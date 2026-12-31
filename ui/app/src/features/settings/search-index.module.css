@@ -45,6 +45,7 @@
   flex: none;
   color: var(--text-tertiary);
   font-size: var(--text-size-label);
+  font-variant-numeric: tabular-nums;
 }
 
 .location[data-disabled] .name {

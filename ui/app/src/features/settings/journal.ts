@@ -2,6 +2,7 @@
 import type { JournalEntry, OperationStatus } from "@goodfiles/contracts";
 import type { MessageValues } from "@goodfiles/i18n";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { create } from "zustand";
 import { call, HostError, on } from "../../core/bridge";
 import { showError } from "../../core/notice";
 import { nameOf } from "./paths";
@@ -97,13 +98,50 @@ export function undoEntry(entry: string): Promise<OperationStatus> {
   });
 }
 
-export interface JournalState {
+interface Changes {
+  /** Entries that are being taken back, also while the page is not open. */
+  undoing: ReadonlySet<string>;
+  /** Those that were taken back since they were read. */
+  undone: ReadonlySet<string>;
+  /** Another number once the journal was cleared. */
+  cleared: number;
+}
+
+export const useChanges = create<Changes>(() => ({
+  undoing: new Set(),
+  undone: new Set(),
+  cleared: 0,
+}));
+
+export async function takeBack({ id, canUndo }: JournalEntry): Promise<void> {
+  const { undoing, undone } = useChanges.getState();
+  if (!canUndo || undoing.has(id) || undone.has(id)) return;
+  useChanges.setState({ undoing: new Set([...undoing, id]) });
+  try {
+    const { state, failures } = await undoEntry(id);
+    if (state === "done") useChanges.setState((now) => ({ undone: new Set([...now.undone, id]) }));
+    else if (state !== "cancelled") {
+      showError(new HostError(failures[0] ?? { code: "internal" }));
+    }
+  } catch (error) {
+    showError(error);
+  }
+  useChanges.setState((now) => ({
+    undoing: new Set([...now.undoing].filter((each) => each !== id)),
+  }));
+}
+
+export async function clearJournal(): Promise<void> {
+  await call("ops.clearJournal");
+  useChanges.setState(({ cleared }) => ({ undone: new Set(), cleared: cleared + 1 }));
+}
+
+interface JournalState {
   entries: readonly JournalEntry[];
   /** `more` waits for `read`, `end` has everything. */
   state: "reading" | "more" | "end" | "failed";
   /** Message that says why it could not be read. Stays while that is tried again. */
   reason: string | null;
-  undoing: ReadonlySet<string>;
 }
 
 export function useJournal() {
@@ -111,65 +149,42 @@ export function useJournal() {
     entries: [],
     state: "more",
     reason: null,
-    undoing: new Set(),
   });
   const latest = useRef(journal);
-  const gone = useRef(false);
-  const change = useCallback((changed: Partial<JournalState>) => {
-    latest.current = { ...latest.current, ...changed };
-    if (!gone.current) setJournal(latest.current);
-  }, []);
+  /** Another number when an answer that is still to come is of no use any more. */
+  const turn = useRef(0);
+  const cleared = useChanges((state) => state.cleared);
 
   /** Reads the next entries. */
-  const read = useCallback(async () => {
-    const { state, entries } = latest.current;
-    if (state === "reading" || state === "end") return;
+  const read = useCallback(async (from: readonly JournalEntry[] = latest.current.entries) => {
+    const own = turn.current;
+    const change = (changed: Partial<JournalState>) => {
+      if (own !== turn.current) return;
+      latest.current = { ...latest.current, ...changed };
+      setJournal(latest.current);
+    };
     change({ state: "reading" });
     try {
-      const before = entries.at(-1)?.id ?? null;
-      const found = await call("ops.journal", { limit: PAGE, automatedOnly: false, before });
-      change({
-        entries: [...latest.current.entries, ...found.entries],
-        state: found.entries.length < PAGE ? "end" : "more",
-        reason: null,
-      });
+      const before = from.at(-1)?.id ?? null;
+      const { entries } = await call("ops.journal", { limit: PAGE, automatedOnly: false, before });
+      const state = entries.length < PAGE ? "end" : "more";
+      change({ entries: [...from, ...entries], state, reason: null });
     } catch (error) {
       const code = error instanceof HostError ? error.info.code : "internal";
-      change({ state: "failed", reason: `error.${code}` });
+      change({ entries: from, state: "failed", reason: `error.${code}` });
     }
-  }, [change]);
-
-  const undo = useCallback(
-    async (entry: JournalEntry) => {
-      const { id } = entry;
-      if (!entry.canUndo || latest.current.undoing.has(id)) return;
-      change({ undoing: new Set([...latest.current.undoing, id]) });
-      try {
-        const { state, failures } = await undoEntry(id);
-        if (state === "done") {
-          const undone = { undone: true, canUndo: false };
-          change({
-            entries: latest.current.entries.map((each) =>
-              each.id === id ? { ...each, ...undone } : each,
-            ),
-          });
-        } else if (state !== "cancelled") {
-          showError(new HostError(failures[0] ?? { code: "internal" }));
-        }
-      } catch (error) {
-        showError(error);
-      }
-      change({ undoing: new Set([...latest.current.undoing].filter((each) => each !== id)) });
-    },
-    [change],
-  );
-
-  useEffect(() => {
-    gone.current = false;
-    void read();
-    return () => {
-      gone.current = true;
-    };
+  }, []);
+  const readMore = useCallback(async () => {
+    const { state } = latest.current;
+    if (state === "more" || state === "failed") await read();
   }, [read]);
-  return { ...journal, read, undo };
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: what was read is gone when cleared
+  useEffect(() => {
+    void read([]);
+    return () => {
+      turn.current += 1;
+    };
+  }, [read, cleared]);
+  return { ...journal, read: readMore };
 }

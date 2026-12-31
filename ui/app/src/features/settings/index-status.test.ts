@@ -131,7 +131,7 @@ beforeEach(async () => {
     send: (request) => requests.push(request),
   });
   useNotices.setState({ notices: [] });
-  useIndexStatus.setState({ host: null, edits: [], status: null, view: null, run: [] });
+  useIndexStatus.setState({ host: null, edits: [], status: null, view: null, run: [], halted: [] });
   void readIndexStatus();
   await answerAll();
 });
@@ -268,6 +268,139 @@ test("a new index says so also when it repairs one that failed", async () => {
     ],
   });
   expect(said()).toBe("settings.index.rebuilt");
+});
+
+/** One or more locations by their drive, each with what has become of it. */
+const now = (changes: Record<string, Partial<IndexedLocation>>, more: Partial<IndexStatus> = {}) =>
+  tell({
+    locations: host.locations.map((each) => ({ ...each, ...changes[each.path[0] ?? ""] })),
+    ...more,
+  });
+
+test("a usual update before the new index is begun is not its end", async () => {
+  void excludeFolder("D:\\Private");
+  void rebuildIndex();
+  await settled();
+  // Not asked for yet, because the change before it is still being written.
+  expect(requests.map(({ method }) => method)).toEqual(["search.setLocations"]);
+  now({ C: { updatedMs: 2 }, D: { updatedMs: 2 } });
+  expect(said()).toBeNull();
+  await answerAll();
+  now({ C: { updatedMs: 3 }, D: { updatedMs: 3 } });
+  expect(said()).toBeNull();
+  now({ C: { state: "rebuilding" }, D: { state: "rebuilding" } });
+  now({ C: { state: "ready", updatedMs: 4 }, D: { state: "ready", updatedMs: 4 } });
+  expect(said()).toBe("settings.index.rebuilt");
+});
+
+test("a location that was updated before it began is waited for", async () => {
+  void rebuildIndex();
+  await settled();
+  await answer();
+  now({ C: { updatedMs: 2 } });
+  now({ C: { state: "rebuilding" }, D: { state: "rebuilding" } });
+  now({ D: { state: "ready", updatedMs: 3 } });
+  expect(kind()).toBe("rebuilding");
+  expect(said()).toBeNull();
+  now({ C: { state: "ready", updatedMs: 3 } });
+  expect(said()).toBe("settings.index.rebuilt");
+});
+
+test("one that begins later than the others is waited for", async () => {
+  void rebuildIndex();
+  await settled();
+  await answer();
+  now({ C: { updatedMs: 2 } });
+  now({ D: { state: "rebuilding" } });
+  now({ D: { state: "ready", updatedMs: 3 } });
+  expect(said()).toBeNull();
+  now({ C: { state: "rebuilding" } });
+  now({ C: { state: "ready", updatedMs: 4 } });
+  expect(said()).toBe("settings.index.rebuilt");
+});
+
+test("a new index that is there before the answer says so", async () => {
+  void rebuildIndex();
+  await settled();
+  now({ C: { state: "rebuilding" }, D: { state: "rebuilding" } });
+  now({ C: { state: "ready", updatedMs: 2 }, D: { state: "ready", updatedMs: 2 } });
+  await answer();
+  expect(said()).toBe("settings.index.rebuilt");
+});
+
+test.each([
+  ["is disconnected", { state: "offline" }],
+  ["is switched off", { enabled: false }],
+  ["becomes part of another one", { partOf: "C:\\" }],
+] as const)("the end is told when the last location %s", async (_, change) => {
+  void rebuildIndex();
+  await settled();
+  await answer();
+  now({ C: { state: "rebuilding" }, D: { state: "rebuilding" } });
+  now({ C: { state: "ready", updatedMs: 2 } });
+  expect(said()).toBeNull();
+  now({ D: change });
+  expect(said()).toBe("settings.index.rebuilt");
+});
+
+test("without any location left there is no success", async () => {
+  void rebuildIndex();
+  await settled();
+  await answer();
+  now({ C: { state: "rebuilding" }, D: { state: "rebuilding" } });
+  now({ C: { state: "offline" }, D: { state: "offline" } });
+  now({ C: { state: "ready", updatedMs: 2 }, D: { state: "ready", updatedMs: 2 } });
+  expect(said()).toBeNull();
+});
+
+test("a pause is not the end of a new index", async () => {
+  void rebuildIndex();
+  await settled();
+  await answer();
+  now({ C: { state: "rebuilding" }, D: { state: "rebuilding", progress: 0.4 } });
+  now({ C: { state: "ready", updatedMs: 2 } });
+  // What was complete before can be searched while it waits.
+  now({ D: { state: "ready", progress: null } }, { paused: true });
+  expect(said()).toBeNull();
+  now({}, { paused: false });
+  expect(said()).toBeNull();
+  now({ D: { state: "rebuilding", progress: 0.4 } });
+  expect(useIndexStatus.getState().view?.percent).toBe(70);
+  now({ D: { state: "ready", progress: null, updatedMs: 3 } });
+  expect(said()).toBe("settings.index.rebuilt");
+});
+
+test("the percentage goes on after a pause where it was", async () => {
+  const percent = () => useIndexStatus.getState().view?.percent;
+  now({ C: { state: "building", progress: 0.9 }, D: { state: "building", progress: 0.2 } });
+  now({ C: { state: "ready", progress: null }, D: { state: "building", progress: 0.4 } });
+  expect(percent()).toBe(70);
+  now({ D: { state: "paused", progress: null } }, { paused: true });
+  expect(kind()).toBe("paused");
+  now({}, { paused: false });
+  now({ D: { state: "building", progress: 0.4 } });
+  expect(percent()).toBe(70);
+  // The next run has nothing to do with it.
+  now({ D: { state: "ready", progress: null } });
+  now({ D: { state: "rebuilding", progress: 0.1 } });
+  expect(percent()).toBe(10);
+});
+
+test("a new index that is refused tells nothing later", async () => {
+  void rebuildIndex();
+  await settled();
+  await answer(false);
+  useNotices.setState({ notices: [] });
+  now({ C: { state: "rebuilding" }, D: { state: "rebuilding" } });
+  now({ C: { state: "ready", updatedMs: 2 }, D: { state: "ready", updatedMs: 2 } });
+  expect(said()).toBeNull();
+});
+
+test("a status that cannot be read again leaves the one before", async () => {
+  void readIndexStatus();
+  await answer(false);
+  expect(useIndexStatus.getState()).toMatchObject({ unavailable: false });
+  expect(shown().on).toEqual(["C:\\", "D:\\"]);
 });
 
 test("a new index that fails is no success", async () => {

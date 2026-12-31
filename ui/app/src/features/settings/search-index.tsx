@@ -1,5 +1,14 @@
 import type { IndexedLocation } from "@goodfiles/contracts";
-import { Button, ConfirmDialog, FileGlyph, Menu, Spinner, Switch, tip } from "@goodfiles/kit";
+import {
+  Button,
+  ConfirmDialog,
+  FileGlyph,
+  Menu,
+  Spinner,
+  Switch,
+  showTip,
+  tip,
+} from "@goodfiles/kit";
 import {
   CheckCircle,
   CloudSlash,
@@ -9,7 +18,15 @@ import {
   Pause,
   WarningCircle,
 } from "@phosphor-icons/react";
-import { type MouseEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
+import {
+  type FocusEvent,
+  type MouseEvent,
+  type ReactNode,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import { useText } from "../../core/environment";
 import { locationAt, useLocations } from "../../core/locations";
 import { useSetting } from "../../core/settings";
@@ -162,8 +179,9 @@ function Locations() {
     const same = known.find((each) => isSame(each.path, path));
     const around = known.find((each) => each.enabled && isWithin(path, each.path));
     const found = same ?? around;
-    if (found) focusFolder(list.current, found.path);
-    else void addLocation(path);
+    if (!found) return void addLocation(path);
+    focusFolder(list.current, found.path);
+    if (!found.enabled && found.partOf === null) void switchLocation(found.path, true);
   };
   const remove = (path: string) => {
     focusNext(list.current, path);
@@ -210,6 +228,7 @@ function Location({ location, onRemove }: LocationProps) {
   const update = () => {
     if (offline) return t("settings.index.notConnected");
     if (partOf !== null) return t("settings.index.partOf", { location: label(partOf) });
+    if (enabled && state === "failed") return t("settings.index.notUpdated");
     if (checkMinutes === null) return t("settings.index.realtime");
     return t("settings.index.interval", { count: checkMinutes });
   };
@@ -221,6 +240,12 @@ function Location({ location, onRemove }: LocationProps) {
     const byKey = event.clientX === 0 && event.clientY === 0;
     setPoint(byKey ? { x: box.left, y: box.bottom } : { x: event.clientX, y: event.clientY });
   };
+  // Two folders can have the same name, and only their paths tell which is which.
+  const onFocus = ({ target, currentTarget }: FocusEvent) => {
+    if (own && partOf === null && target.matches(":focus-visible")) {
+      showTip(currentTarget.querySelector("label"));
+    }
+  };
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: the menu key reaches it from the switch
     <div
@@ -228,6 +253,7 @@ function Location({ location, onRemove }: LocationProps) {
       data-folder={path}
       data-disabled={partOf !== null || undefined}
       onContextMenu={onContextMenu}
+      onFocus={onFocus}
     >
       <span className={css.icon} aria-hidden="true">
         {offline ? (
@@ -245,6 +271,9 @@ function Location({ location, onRemove }: LocationProps) {
         <span id={`${id}-update`} className={css.update}>
           {update()}
         </span>
+        <span id={`${id}-path`} hidden>
+          {path}
+        </span>
       </span>
       {enabled && partOf === null && (
         <span className={css.count}>{t("settings.items", { count: items })}</span>
@@ -253,7 +282,7 @@ function Location({ location, onRemove }: LocationProps) {
         id={id}
         checked={enabled || partOf !== null}
         onChange={(on) => void switchLocation(path, on)}
-        describedBy={`${id}-update`}
+        describedBy={own ? `${id}-path ${id}-update` : `${id}-update`}
         disabled={partOf !== null}
         reason={
           partOf === null

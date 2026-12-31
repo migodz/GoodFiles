@@ -95,9 +95,11 @@ const ITEMS: Record<string, [files: number, folders: number]> = {
   "D:\\个人\\证件": [36, 0],
 };
 
+const stopped = new Set<number>();
+
 /**
  * `index-unavailable` has no index at all, `index-slow` takes half a second for each change, and
- * `index-refuses` makes none. The folder that is picked is `picked` in the `sessionStorage`.
+ * `index-refuses` makes none. `index-counts-slow` counts a folder in one second. The folder that is picked is `picked` in the `sessionStorage`.
  */
 export const indexHandlers: MockHandlers = {
   "search.indexStatus": () => {
@@ -139,11 +141,15 @@ export const indexHandlers: MockHandlers = {
     return { path: sessionStorage.getItem("picked") };
   },
   "browse.measure": async ({ measure, items: [item] }) => {
-    await soon();
+    await soon(state === "index-counts-slow" ? 1000 : 40);
+    if (stopped.has(measure)) throw new HostError({ code: "cancelled" });
     const path = item?.kind === "path" ? item.path : "";
     if (state === "index-nested") throw new HostError({ code: "notFound" });
     const [files, folders] = ITEMS[path] ?? [120, 4];
     return { measure, files, folders, bytes: 0, diskBytes: 0, unreadable: 0 };
   },
-  "browse.stopMeasure": () => ({}),
+  "browse.stopMeasure": ({ measure }) => {
+    stopped.add(measure);
+    return {};
+  },
 };

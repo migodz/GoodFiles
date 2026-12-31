@@ -178,6 +178,53 @@ test("a location that is not connected can still be switched off", async ({ page
   await expect(place(page, "Studio NAS")).not.toBeChecked();
 });
 
+test("a location that failed says so itself", async ({ page }) => {
+  await start(page, "failed");
+  await expect(line(page, "Data (D:)")).toContainText("无法更新");
+  await expect(line(page, "Data (D:)")).not.toContainText("实时更新");
+  await expect(place(page, "Data (D:)")).toHaveAccessibleDescription("无法更新");
+  await expect(line(page, "Windows (C:)")).toContainText("实时更新");
+});
+
+test("folders of the same name are told apart by their paths", async ({ page }) => {
+  await start(page);
+  const add = dialog(page).getByRole("button", { name: "添加位置" });
+  for (const path of ["E:\\素材", "F:\\素材"]) {
+    await pick(page, path);
+    await add.click();
+    await expect(page.locator(`[data-folder="${path.replace("\\", "\\\\")}"]`)).toBeVisible();
+  }
+  const same = place(page, "素材");
+  await expect(same.first()).toHaveAccessibleDescription("E:\\素材 实时更新");
+  await expect(same.last()).toHaveAccessibleDescription("F:\\素材 实时更新");
+  // Also for those who see the page, but have no mouse.
+  await same.first().focus();
+  await page.keyboard.press("Tab");
+  await expect(same.last()).toBeFocused();
+  await expect(page.locator("[class*=tooltip]")).toHaveText("F:\\素材");
+});
+
+test("a location that is switched off is switched on by adding it again", async ({ page }) => {
+  await start(page);
+  await place(page, "Studio NAS").click();
+  await expect(place(page, "Studio NAS")).not.toBeChecked();
+  await pick(page, "\\\\nas\\studio");
+  await dialog(page).getByRole("button", { name: "添加位置" }).click();
+  await expect(place(page, "Studio NAS")).toBeChecked();
+  await expect(place(page, "Studio NAS")).toBeFocused();
+  await expect(place(page, "Studio NAS")).not.toHaveAttribute("aria-busy");
+  await expect(place(page, "Studio NAS")).toBeChecked();
+  await expect(page.locator("[data-folder]")).toHaveCount(3);
+});
+
+test("numbers that change do not move the text after them", async ({ page }) => {
+  await start(page, "building");
+  const numbers = [card(page).locator("p").first(), card(page).locator("p").last()];
+  for (const each of [...numbers, page.getByText("486,120 个项目")]) {
+    await expect(each).toHaveCSS("font-variant-numeric", "tabular-nums");
+  }
+});
+
 test("a folder is added once, and leaves through its menu", async ({ page }) => {
   await start(page);
   const add = dialog(page).getByRole("button", { name: "添加位置" });
@@ -234,6 +281,10 @@ test("without the first setting, the others about pinyin wait", async ({ page })
 test("without an index, the page says so and tries again", async ({ page }) => {
   await start(page, "unavailable");
   await expect(card(page)).toContainText("无法读取索引状态");
+  // There is no switch for it in the settings.
+  await expect(card(page)).toContainText(
+    "索引功能当前不可用。请重试；如果问题仍然存在，请重新启动 GoodFiles。",
+  );
   await expect(dialog(page).getByRole("button", { name: "添加位置" })).toBeDisabled();
   await card(page).getByRole("button", { name: "重试" }).click();
   await expect(card(page)).toContainText("无法读取索引状态");

@@ -46,6 +46,21 @@ test("the card says who can read what", async ({ page }) => {
   await expect(card).toContainText("2 个应用");
 });
 
+test("nothing is claimed about privacy while it cannot be read", async ({ page }) => {
+  const card = page.locator("#privacy-status");
+  await start(page, "apps-unknown");
+  await expect(card).toContainText("无法读取隐私状态");
+  await expect(card).not.toContainText("仅在本机处理");
+  await expect(card).not.toContainText("个应用");
+  await expect(card.getByRole("status")).toHaveText("无法读取隐私状态");
+  await card.getByRole("button", { name: "重试" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(card).toContainText("使用云端模型时，部分文件内容会发送至云端服务商");
+  await expect(card).toContainText("2 个应用");
+  // The button is gone, and the keyboard goes on from here.
+  await expect(card).toBeFocused();
+});
+
 test("nothing is promised that is not there", async ({ page }) => {
   await start(page);
   await expect(dialog(page).getByRole("radio", { name: "每次询问" })).toBeChecked();
@@ -88,8 +103,27 @@ test("a folder that cannot be excluded goes again, and a notice says so", async 
   await expect(folders(page)).toHaveCount(2);
 });
 
+test("folders are not counted while another page covers them", async ({ page }) => {
+  await start(page, "index-counts-slow");
+  await expect(folders(page)).toHaveCount(2);
+  await dialog(page).getByRole("button", { name: "查看" }).click();
+  await expect(heading(page)).toHaveText("操作记录");
+  // Long enough for both.
+  await page.waitForTimeout(2500);
+  await page.keyboard.press("Alt+ArrowLeft");
+  await expect(heading(page)).toHaveText("隐私与权限");
+  await expect(folders(page).first()).not.toContainText("个项目", { timeout: 1 });
+  await expect(folders(page)).toHaveText([/1,204 个项目$/, /36 个项目$/]);
+});
+
+test("a folder that is not there says so", async ({ page }) => {
+  await start(page, "index-nested");
+  await expect(folders(page)).toContainText(["未找到", "未找到"]);
+  await expect(include(page, "财务")).toHaveAccessibleDescription("D:\\财务 未找到");
+});
+
 test("a long path is folded in its middle", async ({ page }) => {
-  await page.setViewportSize({ width: 800, height: 720 });
+  await page.setViewportSize({ width: 940, height: 720 });
   await start(page, "index-nested");
   const long = folders(page).last();
   const shown = long.getByText("…");
@@ -97,8 +131,12 @@ test("a long path is folded in its middle", async ({ page }) => {
     "D:\\…\\Contracts and quotations of the autumn catalogue\\证件扫描件",
     { useInnerText: true },
   );
+  // The folder itself says most, so the one before it gives way.
+  await page.setViewportSize({ width: 800, height: 720 });
+  await expect(shown).toHaveText(/^D:\\…\\Contracts.+….+\\证件扫描件$/, { useInnerText: true });
+  expect(await shown.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
   await expect(long.getByRole("button")).toHaveAccessibleDescription(
-    "D:\\工作\\归档\\2024\\Contracts and quotations of the autumn catalogue\\证件扫描件",
+    "D:\\工作\\归档\\2024\\Contracts and quotations of the autumn catalogue\\证件扫描件 未找到",
   );
   // Not while the window is still growing.
   await expect(dialog(page)).toHaveCSS("transform", "none");
@@ -156,6 +194,51 @@ test.describe("clearing everything", () => {
     await expect(alerts).toContainText(["无法清除操作记录", "无法清除保存的文件夹内容"]);
     await expect(button(page)).not.toHaveAttribute("aria-busy");
   });
+
+  test("a second time takes back what the first one said", async ({ page }) => {
+    await start(page, "history-in-use-once");
+    await button(page).click();
+    await confirm(page).click();
+    const alerts = dialog(page).getByRole("alert");
+    // One more is waiting for its turn.
+    await expect(alerts).toHaveCount(3);
+    await expect(button(page)).not.toHaveAttribute("aria-busy");
+    await button(page).click();
+    await confirm(page).click();
+    await expect(dialog(page).getByRole("log")).toContainText("记录已清除");
+    await expect(alerts).toHaveCount(0);
+    await page.waitForTimeout(500);
+    await expect(alerts).toHaveCount(0);
+  });
+
+  test("also empties the activity that was opened meanwhile", async ({ page }) => {
+    await start(page, "history-clear-slow");
+    await button(page).click();
+    await confirm(page).click();
+    await dialog(page).getByRole("button", { name: "查看" }).click();
+    await expect(page.locator("#activity-0")).toBeVisible();
+    await list(page).focus();
+    await expect(dialog(page).getByText("没有操作记录")).toBeVisible();
+    await expect(list(page)).toHaveCount(0);
+    // The keyboard is still in the page.
+    expect(await view(page).evaluate((element) => element.contains(document.activeElement))).toBe(
+      true,
+    );
+  });
+});
+
+test("buttons say what they are for, and are found by their text", async ({ page }) => {
+  await start(page);
+  await expect(dialog(page).getByRole("button", { name: "查看" })).toHaveAccessibleDescription(
+    "用于撤销，以及查看 AI 和 MCP 应用所做的更改。",
+  );
+  await expect(dialog(page).getByRole("button", { name: "清除记录…" })).toHaveAccessibleDescription(
+    "包括最近使用、搜索和操作记录，清除后无法撤销此前的操作。",
+  );
+  await search(page).fill("清除记录");
+  await expect(page.getByRole("option").first()).toContainText("清除全部记录");
+  await page.keyboard.press("Enter");
+  await expect(dialog(page).getByRole("button", { name: "清除记录…" })).toBeFocused();
 });
 
 test.describe("the activity", () => {
@@ -235,6 +318,8 @@ test.describe("the activity", () => {
   test("is one stop for the keyboard, and takes changes back", async ({ page }) => {
     await start(page);
     await open(page).click();
+    // It is there a moment later.
+    await expect(heading(page)).toHaveText("操作记录");
     await page.keyboard.press("Tab");
     await expect(dialog(page).getByRole("button", { name: "关闭设置" })).toBeFocused();
     await page.keyboard.press("Tab");
@@ -279,6 +364,80 @@ test.describe("the activity", () => {
     await expect(dialog(page).getByRole("alert")).toBeVisible();
     await expect(undo).toBeVisible();
     await expect(undo).not.toHaveAttribute("aria-busy");
+  });
+
+  test("says when a change is taken back, and why one cannot be", async ({ page }) => {
+    await start(page);
+    await open(page).click();
+    await expect(page.locator("#activity-0")).toBeVisible();
+    await list(page).focus();
+    const status = view(page).getByRole("status");
+    await expect(status).toHaveText("");
+    await page.keyboard.press("Enter");
+    await expect(status).toHaveText("已撤销");
+    for (let i = 0; i < 8; i++) await page.keyboard.press("ArrowDown");
+    await expect(page.locator("#activity-8")).toContainText("已永久删除");
+    await page.keyboard.press("Enter");
+    await expect(dialog(page).getByRole("log")).toContainText("永久删除的项目无法还原");
+  });
+
+  test("knows what is still being taken back when it is opened again", async ({ page }) => {
+    await start(page, "history-undo-slow");
+    await open(page).click();
+    const first = page.locator("#activity-0");
+    await first.getByRole("button", { name: "撤销" }).click();
+    await page.keyboard.press("Alt+ArrowLeft");
+    await expect(heading(page)).toHaveText("隐私与权限");
+    await open(page).click();
+    await expect(first.getByRole("button", { name: "撤销" })).toHaveAttribute("aria-busy", "true");
+    await expect(first).toContainText("已撤销");
+    await expect(first.getByRole("button")).toHaveCount(0);
+  });
+
+  for (const [lang, width, before, after] of [
+    ["zh-CN", 1440, "已将“《山与水》", ".docx”移到“归档”"],
+    ["zh-CN", 800, "已将“《山与水》", ".docx”移到“归档”"],
+    ["en", 800, "Moved “《山与水》", ".docx” to “归档”"],
+  ] as const) {
+    test(`a long name leaves room for what was done, ${lang}, ${width} wide`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 560 });
+      await start(page, "", { lang });
+      await dialog(page)
+        .getByRole("button", { name: /^(查看|View)$/ })
+        .click();
+      const rows = dialog(page).getByRole("grid");
+      await expect(page.locator("#activity-0")).toBeVisible();
+      // Not while the window is still growing.
+      await expect(dialog(page)).toHaveCSS("transform", "none");
+      await rows.focus();
+      for (let i = 0; i < 13; i++) await page.keyboard.press("ArrowDown");
+      const line = page.locator("#activity-13").getByText(/…/).first();
+      const text = (await line.textContent()) ?? "";
+      expect(text.startsWith(before), text).toBe(true);
+      // Two letters of the name as well, which tell versions apart.
+      expect(text.endsWith(`求）${after}`), text).toBe(true);
+      expect(await line.evaluate((each) => each.scrollWidth - each.clientWidth)).toBe(0);
+      // All of it for the keyboard, and for screen readers.
+      const whole = "后期调色要求）.docx";
+      await expect(page.locator("[class*=tooltip]")).toContainText(whole);
+      await expect(page.locator("#activity-13").getByRole("gridcell").first()).toContainText(whole);
+    });
+  }
+
+  test("shows the row that the keyboard is at when more is read", async ({ page }) => {
+    await start(page);
+    await open(page).click();
+    await expect(page.locator("#activity-0")).toBeVisible();
+    await list(page).focus();
+    await page.keyboard.press("End");
+    const at = Number((await list(page).getAttribute("aria-activedescendant"))?.split("-")[1]);
+    await expect(page.locator(`#activity-${at + 1}`)).toBeAttached();
+    const below = () =>
+      view(page).evaluate((element, id) => {
+        const row = document.getElementById(id)?.getBoundingClientRect();
+        return element.getBoundingClientRect().bottom - (row?.bottom ?? Number.NaN);
+      }, `activity-${at}`);
+    await expect.poll(below).toBeGreaterThanOrEqual(56);
   });
 
   test("is read in parts, and draws only what is seen", async ({ page }) => {
@@ -330,6 +489,9 @@ test.describe("the activity", () => {
     await list(page).press("End");
     const retry = dialog(page).getByRole("button", { name: "重试" });
     await expect(page.locator("#activity-49")).toBeVisible();
+    const alert = dialog(page).getByRole("alert");
+    await expect(alert).toContainText("无法读取其余的操作记录");
+    await expect(alert).toContainText("发生内部错误。请重试");
     await retry.click();
     await expect(retry).toHaveCount(0);
     await list(page).press("End");

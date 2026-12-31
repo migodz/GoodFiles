@@ -21,7 +21,8 @@ interface Props {
 /** How something stands as a whole, at the top of a page of the settings. */
 export function StatusCard({ id, icon, tone, title, summary, spoken, children }: Props) {
   return (
-    <div id={id} className={css.card}>
+    // Can take the keyboard when a button on it is gone.
+    <div id={id} tabIndex={-1} className={css.card}>
       <span className={css.icon} data-tone={tone} aria-hidden="true">
         {icon}
       </span>
