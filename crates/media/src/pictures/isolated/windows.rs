@@ -93,13 +93,14 @@ pub fn decode(
         let file = imaging.open(contents)?;
         let pixels = imaging.pixels(&file, header, place, step)?;
         let orientation = file.orientation(header)?;
-        imaging.encode(&pixels.without_needless_alpha().turned(orientation))
+        imaging.encode(&pixels.without_needless_alpha().turned(orientation), false)
     };
     decode().map_err(refused)
 }
 
-pub fn encode(pixels: &Pixels) -> std::result::Result<Encoded, ErrorInfo> {
-    let encode = || Imaging::new()?.encode(pixels);
+/// `sharp` keeps every pixel as it is, which is short only for pages of text.
+pub fn encode(pixels: &Pixels, sharp: bool) -> std::result::Result<Encoded, ErrorInfo> {
+    let encode = || Imaging::new()?.encode(pixels, sharp);
     encode().map_err(refused)
 }
 
@@ -441,13 +442,13 @@ impl Imaging {
         }
     }
 
-    fn encode(&self, pixels: &Pixels) -> Result<Encoded> {
+    fn encode(&self, pixels: &Pixels, sharp: bool) -> Result<Encoded> {
         let format = if pixels.channels == 4 {
             GUID_WICPixelFormat32bppBGRA
         } else {
             GUID_WICPixelFormat24bppBGR
         };
-        let (encoding, container) = if pixels.channels == 4 {
+        let (encoding, container) = if pixels.channels == 4 || sharp {
             (Encoding::Png, &GUID_ContainerFormatPng)
         } else {
             (Encoding::Jpeg, &GUID_ContainerFormatJpeg)
@@ -587,7 +588,7 @@ fn take_thumbnail(path: &Path, step: u32) -> Result<Shown> {
         duration_ms: 0,
         approximate: true,
     };
-    let picture = Imaging::new()?.encode(&pixels)?;
+    let picture = Imaging::new()?.encode(&pixels, false)?;
     Ok(Shown {
         facts,
         picture: Some(picture),
@@ -631,7 +632,7 @@ fn take_cover(path: &Path, step: u32) -> Result<Shown> {
             };
         }
     }
-    let picture = Imaging::new()?.encode(&pixels)?;
+    let picture = Imaging::new()?.encode(&pixels, false)?;
     Ok(Shown {
         facts,
         picture: Some(picture),

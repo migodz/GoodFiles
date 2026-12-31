@@ -1,12 +1,13 @@
 """Creates the documents in this folder. Needs LibreOffice, python-docx, python-pptx, openpyxl,
-reportlab, the fonts GNU Unifont and Liberation (OFL-1.1), FreeSerif and Loma (GPL with an
+reportlab, Pillow, the fonts GNU Unifont and Liberation (OFL-1.1), FreeSerif and Loma (GPL with an
 exception for documents), and Chromium, whose path is in the variable CHROMIUM. All contents are
-written for this purpose."""
+written for this purpose. Names of functions as arguments create only their documents."""
 
 import datetime
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -16,7 +17,10 @@ import pptx
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
+from PIL import Image, ImageDraw
 from reportlab.lib.pdfencrypt import StandardEncryption
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.cidfonts import UnicodeCIDFont
 from reportlab.pdfgen import canvas
 
 here = os.path.dirname(os.path.abspath(__file__))
@@ -382,16 +386,55 @@ def extras(desktop):
     document.close(True)
 
 
-report()
-slides()
-sheets()
-small_pdfs()
-writing()
-mixed()
-joined()
-process, desktop = office()
-notes(desktop)
-extras(desktop)
-desktop.terminate()
-process.wait()
+def with_office():
+    """What needs the running program."""
+    process, desktop = office()
+    notes(desktop)
+    extras(desktop)
+    desktop.terminate()
+    process.wait()
+
+
+def picture(name, width, height):
+    """A drawing whose colours show whether it is upright."""
+    image = Image.new("RGB", (width, height), "#2f6fde")
+    ImageDraw.Draw(image).rectangle((0, 0, width // 2, height // 2), fill="#f2b632")
+    path = os.path.join(work, name)
+    image.save(path)
+    return path
+
+
+def outlined_pdf():
+    page = canvas.Canvas(os.path.join(here, "outline.pdf"), pagesize=(595, 842))
+    page.setTitle("目录示例")
+    page.setAuthor("GoodFiles")
+    # A font that every reader has to bring along itself.
+    pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
+    for number, (level, title) in enumerate([(0, "第一章"), (1, "第一节"), (0, "第二章")], 1):
+        page.bookmarkPage(str(number))
+        page.addOutlineEntry(title, str(number), level)
+        page.setFont("STSong-Light", 24)
+        page.drawString(72, 740, title)
+        page.setFont("Helvetica", 14)
+        page.drawString(72, 700, f"Page {number} of the example, with a word that con-")
+        page.drawString(72, 682, "tinues here. Colours and lines follow.")
+        page.setFillColorRGB(0.18, 0.44, 0.87)
+        page.rect(72, 560, 200, 80, stroke=0, fill=1)
+        page.setFillColorRGB(0, 0, 0)
+        page.line(72, 540, 400, 500)
+        page.drawImage(picture("drawing.png", 120, 80), 300, 560, 120, 80)
+        if number == 3:
+            # The library exchanges width and height of a rotated page.
+            page.setPageSize((842, 595))
+            page.setPageRotation(90)
+        page.showPage()
+    page.save()
+
+
+ALL = [
+    report, slides, sheets, small_pdfs, writing, mixed, joined, with_office, outlined_pdf,
+]
+for create in ALL:
+    if not sys.argv[1:] or create.__name__ in sys.argv[1:]:
+        create()
 shutil.rmtree(work)

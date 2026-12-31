@@ -268,6 +268,9 @@ def main():
     small.save(HERE / "simple.bmp")
     quarters(64, 64).save(HERE / "sizes.ico", sizes=[(16, 16), (32, 32), (64, 64)])
     as_stored(quarters(40, 60)).save(HERE / "turned.tif", compression="tiff_lzw", exif=turned())
+    first, second = (Image.new("RGB", (20, 10), color) for color in (RED, BLUE))
+    for name in ("pages.tif", "moving.png", "moving.webp"):
+        first.save(HERE / name, save_all=True, append_images=[second])
     (HERE / "camera.dng").write_bytes(camera_raw())
     (HERE / "layers.psd").write_bytes(photoshop(big=False))
     (HERE / "layers.psb").write_bytes(photoshop(big=True))

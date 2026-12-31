@@ -72,6 +72,12 @@ pub fn sample(head: &[u8], named: bool) -> Option<String> {
     (count <= most).then_some(contents)
 }
 
+/// For what does not come from a file of its own, or is shown with its encoding. `is_end` tells
+/// whether the text ends here, and not in the middle of a character.
+pub fn encoding_of(bytes: &[u8], is_end: bool) -> &'static Encoding {
+    guess(bytes, SAMPLE, is_end)
+}
+
 /// UTF-8 when it is that; UTF-16 is recognised without a mark, because Windows programs write
 /// it; otherwise the most probable of the old encodings, such as GB 18030. Looks at so much of a
 /// text as `sample` says; `is_end` tells whether the text ends where the bytes do.

@@ -96,6 +96,18 @@ impl Format {
     }
 }
 
+/// What the page loads as a font. `None` for anything else.
+pub fn font_type(head: &[u8]) -> Option<&'static str> {
+    Some(match head.first_chunk()? {
+        [0, 1, 0, 0] | b"true" => "font/ttf",
+        b"OTTO" => "font/otf",
+        b"ttcf" => "font/collection",
+        b"wOFF" => "font/woff",
+        b"wOF2" => "font/woff2",
+        _ => return None,
+    })
+}
+
 /// AVIF and HEIF share their container. The brands say what is inside.
 fn of_brands(head: &[u8]) -> Option<Format> {
     let length = u32::from_be_bytes(*head.first_chunk()?) as usize;

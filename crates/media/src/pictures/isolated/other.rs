@@ -61,7 +61,7 @@ pub fn decode(
 }
 
 /// Always as PNG.
-pub fn encode(pixels: &Pixels) -> Result<Encoded, ErrorInfo> {
+pub fn encode(pixels: &Pixels, _: bool) -> Result<Encoded, ErrorInfo> {
     let line = pixels.width as usize * pixels.channels;
     let mut lines = ZlibEncoder::new(Vec::new(), Compression::fast());
     let mut write = || {
