@@ -29,7 +29,8 @@ use ts_rs::TS;
 ///   would be exceeded count as too big, so that an operation never pushes out what it has put
 ///   there itself.
 /// - Restoring and undoing take all the items they need out of a bin before they put anything into
-///   the same bin.
+///   the same bin. What is not restored in the end, as after `ops.cancel`, a failure or a decision
+///   to skip, goes back and stays in the bin.
 ///
 /// A file that is replaced stays until the new one is complete. A folder that is replaced goes to
 /// the recycle bin before the new one arrives from another drive. A move to another drive
@@ -380,7 +381,8 @@ pub enum PauseReason {
     },
     /// The drive `path` does not have enough space for the rest. Goes on with `ops.resume`, or
     /// elsewhere with `ops.changeTarget` where that is possible. Looked for before anything is
-    /// written, once the user has decided about the names that are taken, but it can also happen
+    /// written, once the user has decided about the names that are taken where the operation waits
+    /// for that, but it can also happen
     /// later, when others use the space.
     DiskFull {
         path: String,
@@ -625,9 +627,11 @@ pub struct ItemsChanged {
     /// to it. When it goes long before the other arrives, as a folder that is replaced from
     /// another drive, an event of its own says so at once.
     pub removed: Vec<String>,
-    /// An event has at most 200 entries in all of its lists together. With `true`, the next event
-    /// of this task belongs to the same change: whoever follows items has to wait for all parts,
-    /// up to the one with `false`, and to apply them as if they were one event.
+    /// An event has at most 200 entries in all of its lists together. `true` only when a change
+    /// that happened at once does not fit: then the next event of this task has more of it, with
+    /// the same `started_ms` and `destination`. Whoever follows items has to wait for all parts, up
+    /// to the one with `false`, and to apply them as if they were one event. The last part always
+    /// comes, also after `ops.cancel` or a failure.
     pub continues: bool,
 }
 
@@ -1066,8 +1070,8 @@ contract! {
         UndoEntry = "ops.undoEntry" (JournalEntryParams) -> TaskParams;
         /// Fails with `notFound` when there is nothing to redo. Consent to lose files is not
         /// repeated: where a file would have to be replaced for good, that item fails with
-        /// `noRecycleBin` and nothing is replaced. An item whose name something else has taken
-        /// since fails with `alreadyExists`.
+        /// `noRecycleBin` and nothing is replaced. An item whose name something else has taken,
+        /// since the operation was undone, fails with `alreadyExists`.
         Redo = "ops.redo" (Empty) -> TaskParams;
         GetRecycleBins = "ops.recycleBins" (Empty) -> RecycleBins;
         GetRecycled = "ops.recycled" (RecycledQuery) -> RecycledItems;

@@ -933,9 +933,11 @@ restored: Array<RestoredItem>,
  */
 removed: Array<string>, 
 /**
- * An event has at most 200 entries in all of its lists together. With `true`, the next event
- * of this task belongs to the same change: whoever follows items has to wait for all parts,
- * up to the one with `false`, and to apply them as if they were one event.
+ * An event has at most 200 entries in all of its lists together. `true` only when a change
+ * that happened at once does not fit: then the next event of this task has more of it, with
+ * the same `started_ms` and `destination`. Whoever follows items has to wait for all parts, up
+ * to the one with `false`, and to apply them as if they were one event. The last part always
+ * comes, also after `ops.cancel` or a failure.
  */
 continues: boolean, };
 
@@ -1394,7 +1396,8 @@ export type OpenWithApps = { apps: Array<OpenWithApp>, };
  *   would be exceeded count as too big, so that an operation never pushes out what it has put
  *   there itself.
  * - Restoring and undoing take all the items they need out of a bin before they put anything into
- *   the same bin.
+ *   the same bin. What is not restored in the end, as after `ops.cancel`, a failure or a decision
+ *   to skip, goes back and stays in the bin.
  *
  * A file that is replaced stays until the new one is complete. A folder that is replaced goes to
  * the recycle bin before the new one arrives from another drive. A move to another drive
