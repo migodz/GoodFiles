@@ -1,7 +1,9 @@
 //! Searches by description. The index finds candidates, and the model judges them; it never
 //! names a file itself, so it can only choose among what the search returned.
 
-use crate::asking::{Data, ask, ask_seeing, in_order, language, line, list, object, position};
+use crate::asking::{
+    Data, ask, ask_seeing, in_order, language, line, list, object, position, visible,
+};
 use crate::clock::Date;
 use crate::interpret::kind_name;
 use crate::job::{Item, Job};
@@ -36,6 +38,19 @@ const PASSAGE_TOKENS: usize = 80;
 /// Tokens for what else is known about a candidate, and for the beginning of its text.
 const ITEM_TOKENS: usize = 100;
 const GLIMPSE_TOKENS: usize = 200;
+
+/// What the model can look at when the name says nothing. Without source code, of which a
+/// single project can have more new files than anything else.
+const TELLING: [FileKind; 8] = [
+    FileKind::Image,
+    FileKind::Video,
+    FileKind::Design,
+    FileKind::Document,
+    FileKind::Spreadsheet,
+    FileKind::Presentation,
+    FileKind::Pdf,
+    FileKind::Text,
+];
 
 const KINDS: [FileKind; 15] = [
     FileKind::Folder,
@@ -265,12 +280,29 @@ fn known_tags(names: &[String], tags: &[Tag]) -> Vec<String> {
         .collect()
 }
 
+/// Without anything that has a meaning in the search field, such as `ext:pdf`, `-draft`, `a|b`
+/// or `NOT`. Quotes would not do instead: a path in quotes is still looked for in its folder, and
+/// other words in quotes are no longer found by pinyin or in similar names.
 fn usable_words(words: Vec<String>) -> Vec<String> {
+    /// With those of Chinese keyboards. File names contain none of the first ones.
+    const SPECIAL: &str = "\\/:*?\"<>|：｜“”「」()（）";
+    /// They exclude a word that they stand before.
+    const SIGNS: [char; 4] = ['-', '－', '!', '！'];
+    let clean = |word: &str| {
+        let seen: String = visible(word).collect();
+        let words = seen.replace(|c| SPECIAL.contains(c), " ");
+        let words = words.split_whitespace().map(|word| {
+            let word = word.trim_start_matches(SIGNS);
+            match word {
+                "AND" | "OR" | "NOT" => word.to_lowercase(),
+                word => word.to_owned(),
+            }
+        });
+        line(&words.collect::<Vec<_>>().join(" "), 40)
+    };
     let mut usable: Vec<String> = vec![];
     for word in words {
-        // Not a condition for the search, such as `ext:pdf`.
-        let word = line(&word.replace([':', '"'], " "), 40);
-        let word = word.trim_start_matches(['-', ' ']).to_owned();
+        let word = clean(&word);
         if !word.is_empty() && !usable.contains(&word) && usable.len() < WORDS {
             usable.push(word);
         }
@@ -374,12 +406,19 @@ impl<'a> Candidates<'a> {
             || filters.min_bytes.is_some()
             || filters.max_bytes.is_some();
         // Names such as IMG_1234 contain none of the words.
-        if everything && (limited || self.found.is_empty()) {
+        if everything && limited {
             self.recent(filters)?;
+        } else if everything && self.found.is_empty() {
+            // Without any filter the search finds nothing.
+            self.recent(&SearchFilters {
+                kinds: TELLING.into(),
+                ..filters.clone()
+            })?;
         }
         Ok(())
     }
 
+    /// The newest items that pass the filters.
     fn recent(&mut self, filters: &SearchFilters) -> Result<()> {
         self.add("", SearchScope::Names, filters, 0.4)
     }
@@ -560,6 +599,13 @@ fn range_of(text: &str, words: &str) -> Option<TextRange> {
 
 type Batch<'a> = Vec<(usize, &'a SearchHit)>;
 
+/// Of the folder that the item is in; empty for one directly on a drive.
+fn folder_name(hit: &SearchHit) -> String {
+    let path = path_from_text(&hit.path);
+    let folder = path.parent().and_then(|folder| folder.file_name());
+    folder.map_or_else(String::new, |name| line(&name.to_string_lossy(), 40))
+}
+
 /// Candidates that fit in one prompt with everything that is shown of them.
 fn batches<'a>(job: &Job, hits: &'a [SearchHit]) -> Vec<Batch<'a>> {
     let room = room(job, 12_000);
@@ -574,7 +620,8 @@ fn batches<'a>(job: &Job, hits: &'a [SearchHit]) -> Vec<Batch<'a>> {
             _ => GLIMPSE_TOKENS,
         };
         let passage = hit.excerpt.as_ref().map_or(0, |_| PASSAGE_TOKENS);
-        let size = ITEM_TOKENS + tokens(&hit.name).min(NAME_LENGTH) + passage + seen;
+        let names = tokens(&line(&hit.name, NAME_LENGTH)) + tokens(&folder_name(hit));
+        let size = ITEM_TOKENS + names + passage + seen;
         match batches
             .last_mut()
             .filter(|batch| size <= left && batch.len() < 20)
@@ -599,13 +646,11 @@ fn verdicts(
     let mut shown = vec![];
     let mut pictures = vec![];
     for (id, (index, hit)) in batch.iter().enumerate() {
-        let path = path_from_text(&hit.path);
-        let folder = path.parent().and_then(|folder| folder.file_name());
         let mut known = json!({
             "id": id,
             "name": line(&hit.name, NAME_LENGTH),
             "kind": kind_name(hit.kind),
-            "folder": folder.map(|name| line(&name.to_string_lossy(), 40)),
+            "folder": folder_name(hit),
             "bytes": hit.size,
             "modified": hit.modified_ms.and_then(Date::of).map(|day| day.to_string()),
         });

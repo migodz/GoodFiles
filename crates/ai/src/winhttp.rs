@@ -10,8 +10,9 @@ use gf_runtime::{CancelToken, Result};
 use std::cell::UnsafeCell;
 use std::ffi::c_void;
 use std::io::{self, Read};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::Win32::Networking::WinHttp::*;
 use windows::core::{HSTRING, PCWSTR};
 
@@ -23,7 +24,7 @@ const CANNOT_CONNECT: u32 = 0x8007_0000 | ERROR_WINHTTP_CANNOT_CONNECT;
 
 const TO_CONNECT: i32 = 15_000;
 const TO_SEND: i32 = 60_000;
-/// A model can think or load for minutes before it writes.
+/// A model can think or load for minutes before it writes. `Request::quiet` shortens it.
 const TO_ANSWER: i32 = 300_000;
 
 /// Opens nothing before the first request.
@@ -130,9 +131,10 @@ impl Http for WinHttp {
             )
         }
         .map_err(failed)?;
+        // Windows may end this step only when the answer begins, so its end does not tell
+        // whether the service knows the request.
         call.wait(cancel).map_err(|error| match error.os_code {
-            // The service does not know the request yet.
-            Some(TIMED_OUT) => ErrorInfo {
+            Some(TIMED_OUT) if !call.shared.sent.load(Ordering::Relaxed) => ErrorInfo {
                 os_code: Some(CANNOT_CONNECT),
                 ..error
             },
@@ -197,6 +199,8 @@ struct Shared {
     /// Belongs to WinHTTP between the start of a read and its end.
     buffer: UnsafeCell<[u8; BUFFER]>,
     ended: Mutex<Option<Ended>>,
+    /// Whether at least a part of the request has left.
+    sent: AtomicBool,
     changed: Condvar,
 }
 
@@ -216,6 +220,8 @@ struct Call {
     _server: Handle,
     _session: Arc<Handle>,
     shared: Arc<Shared>,
+    /// See [`Request::quiet`].
+    quiet: Option<Duration>,
 }
 
 impl Call {
@@ -229,6 +235,7 @@ impl Call {
             body: request.body.clone(),
             buffer: UnsafeCell::new([0; BUFFER]),
             ended: Mutex::new(None),
+            sent: AtomicBool::new(false),
             changed: Condvar::new(),
         });
         let verb = match request.method {
@@ -261,7 +268,8 @@ impl Call {
             WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION,
         )?;
 
-        let events = WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE
+        let events = WINHTTP_CALLBACK_STATUS_REQUEST_SENT
+            | WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE
             | WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE
             | WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE
             | WINHTTP_CALLBACK_STATUS_READ_COMPLETE
@@ -288,6 +296,7 @@ impl Call {
             _server: server,
             _session: Arc::clone(session),
             shared,
+            quiet: request.quiet,
         })
     }
 
@@ -295,8 +304,9 @@ impl Call {
         Arc::as_ptr(&self.shared) as usize
     }
 
-    /// Waits for the step that was started.
+    /// Waits for the step that was started. Each of them ends as soon as something arrives.
     fn wait(&self, cancel: &CancelToken) -> Result<usize> {
+        let began = Instant::now();
         let mut ended = self.shared.ended();
         loop {
             cancel.check()?;
@@ -305,6 +315,12 @@ impl Call {
                     failed(windows::core::Error::from_hresult(
                         windows::core::HRESULT::from_win32(code),
                     ))
+                });
+            }
+            if self.quiet.is_some_and(|quiet| began.elapsed() >= quiet) {
+                return Err(ErrorInfo {
+                    os_code: Some(TIMED_OUT),
+                    ..ErrorCode::Network.into()
                 });
             }
             ended = match self.shared.changed.wait_timeout(ended, TICK) {
@@ -438,6 +454,10 @@ unsafe extern "system" fn progress(
     // SAFETY: That reference lives until the call above.
     let shared = unsafe { &*context };
     let result = match status {
+        WINHTTP_CALLBACK_STATUS_REQUEST_SENT => {
+            shared.sent.store(true, Ordering::Relaxed);
+            return;
+        }
         WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE
         | WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE => Ok(0),
         WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE => {
@@ -469,7 +489,6 @@ mod tests {
     use std::net::{TcpListener, TcpStream};
     use std::sync::mpsc::{Sender, channel};
     use std::thread;
-    use std::time::Instant;
 
     /// Answers one request with `answer` and returns its address and what was received.
     fn serve(
@@ -498,6 +517,7 @@ mod tests {
             url,
             headers: vec![("X-Key".into(), "secret".into())],
             body: b"{} END".to_vec(),
+            quiet: None,
         }
     }
 
@@ -614,6 +634,56 @@ mod tests {
         assert_eq!(body.read(&mut buffer).unwrap(), 3);
         let error = body.read(&mut buffer).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn a_request_can_wait_for_less_time_than_a_model_needs() {
+        let hasty = |url| Request {
+            quiet: Some(Duration::from_secs(2)),
+            ..post(url)
+        };
+        let http = WinHttp::default();
+        let began = Instant::now();
+        let (url, _stop) = waiting("");
+        let error = http.send(&hasty(url), &CancelToken::new());
+        assert_eq!(error.err().unwrap().os_code, Some(TIMED_OUT));
+
+        // Nobody answers the greeting that comes before a protected request.
+        let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("https://{}/a", silent.local_addr().unwrap());
+        let error = http.send(&hasty(url), &CancelToken::new());
+        assert_eq!(error.err().unwrap().os_code, Some(CANNOT_CONNECT));
+
+        let (url, _stop) = waiting("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nabc");
+        let response = http.send(&hasty(url), &CancelToken::new());
+        let mut body = response.unwrap().body;
+        let mut buffer = [0; 100];
+        assert_eq!(body.read(&mut buffer).unwrap(), 3);
+        let error = body.read(&mut buffer).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(began.elapsed() < Duration::from_secs(20));
+    }
+
+    /// What counts is the time without a byte, not that of the whole answer.
+    #[test]
+    fn an_answer_that_goes_on_may_take_longer() {
+        let (url, server) = serve(|stream| {
+            let head = "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n";
+            stream.write_all(head.as_bytes()).unwrap();
+            for _ in 0..10 {
+                thread::sleep(Duration::from_millis(200));
+                stream.write_all(b"a").unwrap();
+            }
+        });
+        let request = Request {
+            quiet: Some(Duration::from_millis(1_500)),
+            ..post(url)
+        };
+        let response = WinHttp::default().send(&request, &CancelToken::new());
+        let mut received = String::new();
+        let read = response.unwrap().body.read_to_string(&mut received);
+        assert_eq!((read.unwrap(), &*received), (10, "aaaaaaaaaa"));
+        server.join().unwrap();
     }
 
     #[test]

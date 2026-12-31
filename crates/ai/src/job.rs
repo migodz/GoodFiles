@@ -1,6 +1,6 @@
 //! What one task works with.
 
-use crate::model::{Answer, Model, Part, Prompt, tokens};
+use crate::model::{Answer, Model, Part, Prompt, fitting, tokens};
 use crate::searches::Searches;
 use gf_access::Closed;
 use gf_contracts::ai::{AiUpdate, ReadCategory};
@@ -212,10 +212,10 @@ fn beginning(text: &ExtractedText, longest: usize) -> String {
     let mut beginning = String::new();
     let mut left = longest;
     for paragraph in &text.paragraphs {
-        let size = tokens(&paragraph.text);
+        // With the end of the line.
+        let size = tokens(&paragraph.text) + 1;
         if size > left {
-            // Never more tokens than characters.
-            beginning.extend(paragraph.text.chars().take(left));
+            beginning.push_str(&paragraph.text[..fitting(&paragraph.text, left)]);
             break;
         }
         left -= size;
@@ -263,6 +263,31 @@ impl Item {
     pub fn reference(&self) -> ItemRef {
         ItemRef::Path {
             path: path_text(&self.path),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gf_contracts::media::Paragraph;
+
+    #[test]
+    fn the_beginning_of_any_text_fits() {
+        for text in ["a", "7", "😀", "合同", "12,5 𠮷", "a\nb"] {
+            for times in [1, 40, 2_000] {
+                let paragraph = Paragraph {
+                    text: text.repeat(times),
+                    page: None,
+                };
+                let all = ExtractedText {
+                    paragraphs: vec![paragraph; 300],
+                    truncated: false,
+                };
+                let beginning = beginning(&all, 200);
+                let size = tokens(&beginning);
+                assert!((100..=200).contains(&size), "{text} {times}: {size}");
+            }
         }
     }
 }

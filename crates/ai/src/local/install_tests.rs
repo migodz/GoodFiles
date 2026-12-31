@@ -1,7 +1,10 @@
 use super::super::catalog::{Program, ProgramFile};
 use super::*;
+use crate::http::TIMED_OUT;
 use std::io::Cursor;
 use std::sync::atomic::AtomicBool;
+use std::sync::mpsc::channel;
+use std::sync::{OnceLock, Weak};
 use zip::write::{SimpleFileOptions, ZipWriter};
 
 const FIRST: &str = "https://first.example/";
@@ -13,6 +16,8 @@ struct Mirrors {
     files: Vec<(&'static str, Vec<u8>)>,
     /// Host and range of every request.
     asked: Mutex<Vec<(String, Option<String>)>>,
+    /// How long each request waits for a server that says nothing.
+    quiet: Mutex<Vec<Option<Duration>>>,
     first: Mutex<Option<Fault>>,
     /// Ends every answer after so many bytes.
     breaks_after: Mutex<Option<usize>>,
@@ -20,6 +25,8 @@ struct Mirrors {
     stalls: AtomicBool,
     /// Goes on for so long after it was cancelled, like a slow disk.
     lingers: Duration,
+    /// Brings more bytes after that, which arrived just before.
+    brings: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -30,23 +37,53 @@ enum Fault {
     SignInPage,
     PageWithoutLength,
     IgnoresRange,
+    /// Accepts the request and says nothing.
+    NoAnswer,
+    /// Sends this many bytes and then nothing, while the connection stays open.
+    FallsSilent(usize),
+}
+
+/// What Windows does with a request to a server that says nothing.
+fn hear_nothing(quiet: Option<Duration>, cancel: &CancelToken) -> Result<()> {
+    let until = Instant::now() + quiet.unwrap_or(Duration::from_secs(300));
+    while Instant::now() < until {
+        cancel.check()?;
+        thread::sleep(Duration::from_millis(5));
+    }
+    Err(ErrorInfo {
+        os_code: Some(TIMED_OUT),
+        ..ErrorCode::Network.into()
+    })
 }
 
 struct Body {
     bytes: Cursor<Vec<u8>>,
     stalls: Option<CancelToken>,
     lingers: Duration,
+    brings: usize,
+    /// Falls silent for so long.
+    silent: Option<(Option<Duration>, CancelToken)>,
 }
 
 impl Read for Body {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
         let read = self.bytes.read(buffer)?;
+        if let Some((quiet, cancel)) = self.silent.as_ref().filter(|_| read == 0) {
+            let timed_out = hear_nothing(*quiet, cancel).is_err() && !cancel.is_cancelled();
+            assert!(timed_out);
+            return Err(ErrorKind::TimedOut.into());
+        }
         match &self.stalls {
             Some(cancel) if read == 0 => {
                 while !cancel.is_cancelled() {
                     thread::sleep(Duration::from_millis(5));
                 }
                 thread::sleep(self.lingers);
+                if self.brings > 0 {
+                    let brought = std::mem::take(&mut self.brings).min(buffer.len());
+                    buffer[..brought].fill(0);
+                    return Ok(brought);
+                }
                 Err(ErrorKind::ConnectionAborted.into())
             }
             _ => Ok(read),
@@ -60,6 +97,10 @@ impl Http for Mirrors {
         let range = request.headers.first().map(|(_, value)| value.clone());
         assert!(request.headers.iter().all(|(name, _)| name == "range"));
         lock(&self.asked).push((request.url.clone(), range.clone()));
+        lock(&self.quiet).push(request.quiet);
+        let fault = *lock(&self.first);
+        let fault = fault.filter(|_| request.url.starts_with(FIRST));
+        let falls_silent = matches!(fault, Some(Fault::FallsSilent(_)));
         let answer = |status, headers: &[(&str, &str)], bytes: Vec<u8>| Response {
             status,
             headers: headers
@@ -70,10 +111,10 @@ impl Http for Mirrors {
                 bytes: Cursor::new(bytes),
                 stalls: self.stalls.load(Ordering::SeqCst).then(|| cancel.clone()),
                 lingers: self.lingers,
+                brings: self.brings,
+                silent: falls_silent.then(|| (request.quiet, cancel.clone())),
             }),
         };
-        let fault = *lock(&self.first);
-        let fault = fault.filter(|_| request.url.starts_with(FIRST));
         let name = request.url.rsplit('/').next().unwrap_or_default();
         let file = self.files.iter().find(|(known, _)| *known == name);
         let mut bytes = file.map(|(_, bytes)| bytes.clone()).unwrap_or_default();
@@ -93,11 +134,15 @@ impl Http for Mirrors {
             Some(Fault::PageWithoutLength) => return Ok(answer(200, &[], b"page".into())),
             Some(Fault::WrongBytes) => bytes.iter_mut().for_each(|byte| *byte ^= 1),
             Some(Fault::IgnoresRange) => from = 0,
-            None => {}
+            Some(Fault::NoAnswer) => hear_nothing(request.quiet, cancel)?,
+            Some(Fault::FallsSilent(_)) | None => {}
         }
         let mut rest = bytes.split_off(from);
         let length = rest.len().to_string();
         if let Some(most) = *lock(&self.breaks_after) {
+            rest.truncate(most);
+        }
+        if let Some(Fault::FallsSilent(most)) = fault {
             rest.truncate(most);
         }
         let range = format!("bytes {from}-{}/{total}", total - 1);
@@ -235,8 +280,10 @@ impl Setup {
             root: self.root(),
             free_space,
             patience: Duration::from_millis(1),
+            quiet: Duration::from_millis(100),
             mirror: AtomicUsize::new(0),
             state: Mutex::new(LocalModel::Verifying),
+            telling: Mutex::default(),
             changed: Box::new(move |state| {
                 let failed = matches!(state, LocalModel::Failed { .. });
                 lock(&states).push(state);
@@ -652,6 +699,103 @@ fn does_not_wait_for_a_slow_end_of_the_download() {
     assert_eq!(finish(&installer), setup.installed());
 }
 
+/// The thread can be busy with the disk while the user pauses, and even goes on.
+#[test]
+fn a_pause_does_not_flicker() {
+    let mut setup = Setup::new("flicker");
+    let mirrors = Arc::get_mut(&mut setup.mirrors).unwrap();
+    // Longer than progress is not reported.
+    mirrors.lingers = REPORT * 2;
+    mirrors.brings = 10;
+    *lock(&mirrors.breaks_after) = Some(100_000);
+    mirrors.stalls = true.into();
+    let installer = setup.installer();
+    let is_paused = |state: &LocalModel| matches!(state, LocalModel::Paused { .. });
+    let stopped = || {
+        let running = lock(&installer.running);
+        running.as_ref().is_some_and(|r| r.thread.is_finished())
+    };
+
+    installer.install().unwrap();
+    until(|| length(&setup.part()) == 100_000);
+    installer.pause();
+    lock(&setup.states).clear();
+    until(stopped);
+    let states = std::mem::take(&mut *lock(&setup.states));
+    assert!(states.iter().all(is_paused), "{states:?}");
+    // What arrived in the end is told.
+    assert_eq!(
+        installer.state(),
+        LocalModel::Paused {
+            done_bytes: 100_010.0,
+            total_bytes: setup.total(),
+        }
+    );
+
+    // The user goes on before the first thread has ended.
+    installer.install().unwrap();
+    until(|| setup.asked().len() == 2 && length(&setup.part()) == 200_010);
+    installer.pause();
+    setup.mirrors.stalls.store(false, Ordering::SeqCst);
+    *lock(&setup.mirrors.breaks_after) = None;
+    lock(&setup.states).clear();
+    installer.install().unwrap();
+    until(|| setup.asked().len() > 2);
+    let states = std::mem::take(&mut *lock(&setup.states));
+    assert!(!states.iter().any(is_paused), "{states:?}");
+}
+
+/// Otherwise the files could be removed in between, and the pause would be what is told last.
+#[test]
+fn nothing_comes_between_a_pause_and_its_state() {
+    let mut setup = Setup::new("between");
+    let mirrors = Arc::get_mut(&mut setup.mirrors).unwrap();
+    mirrors.lingers = Duration::from_millis(500);
+    *lock(&mirrors.breaks_after) = Some(100_000);
+    mirrors.stalls = true.into();
+    let held: Arc<OnceLock<Weak<Installer>>> = Arc::default();
+    let alone: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let mut installer = setup.installer();
+    let work = Arc::get_mut(&mut installer.work).unwrap();
+    let (known, seen, here) = (held.clone(), alone.clone(), thread::current().id());
+    work.changed = Box::new(move |state| {
+        if thread::current().id() == here && matches!(state, LocalModel::Paused { .. }) {
+            let installer = known.get().unwrap().upgrade().unwrap();
+            lock(&seen).push(installer.running.try_lock().is_err());
+        }
+    });
+    let installer = Arc::new(installer);
+    held.set(Arc::downgrade(&installer)).unwrap();
+    installer.install().unwrap();
+    until(|| length(&setup.part()) == 100_000);
+    installer.pause();
+    assert_eq!(*lock(&alone), [true]);
+}
+
+/// The application ends while a state is told, which then holds the last reference.
+#[test]
+fn can_be_dropped_by_who_hears_of_it() {
+    let setup = Setup::new("dropped");
+    let last: Arc<Mutex<Option<Installer>>> = Arc::default();
+    let (done, dropped) = channel();
+    let mut installer = setup.installer();
+    let work = Arc::get_mut(&mut installer.work).unwrap();
+    let (held, here) = (last.clone(), thread::current().id());
+    work.changed = Box::new(move |_| {
+        if thread::current().id() != here
+            && let Some(installer) = lock(&held).take()
+        {
+            drop(installer);
+            done.send(()).unwrap();
+        }
+    });
+    let mut last = lock(&last);
+    installer.install().unwrap();
+    *last = Some(installer);
+    drop(last);
+    dropped.recv_timeout(Duration::from_secs(20)).unwrap();
+}
+
 #[test]
 fn can_be_started_again_as_soon_as_it_failed() {
     let setup = Setup::new("again");
@@ -717,6 +861,7 @@ fn turns_to_the_other_mirror() {
         ),
         ("foreign", Fault::Redirect("//other.example/model.gguf")),
         ("circle", Fault::Redirect("/model.gguf")),
+        ("no-answer", Fault::NoAnswer),
     ] {
         let setup = Setup::new(name);
         *lock(&setup.mirrors.first) = Some(fault);
@@ -732,6 +877,32 @@ fn turns_to_the_other_mirror() {
         assert_eq!(first.count(), most, "{name}");
         assert!(asked.iter().all(|(url, _)| url.starts_with("https://")));
     }
+}
+
+#[test]
+fn a_mirror_that_falls_silent_is_left_for_the_other_one() {
+    let setup = Setup::new("silent");
+    *lock(&setup.mirrors.first) = Some(Fault::FallsSilent(100_000));
+    let began = Instant::now();
+    assert_eq!(finish(&setup.installer()), setup.installed());
+    assert!(began.elapsed() < Duration::from_secs(10));
+    let asked = setup.asked();
+    assert!(asked[0].0.starts_with(FIRST));
+    // It goes on where the first one stopped.
+    assert!(asked[1].0.starts_with(SECOND));
+    assert_eq!(asked[1].1.as_deref(), Some("bytes=100000-"));
+}
+
+#[test]
+fn downloads_wait_for_thirty_seconds_and_no_longer() {
+    let setup = Setup::new("quiet");
+    let mirrors = setup.mirrors.clone();
+    let installer = Installer::new(mirrors, setup.catalog, &setup.root(), |_| {});
+    finish(&installer);
+    let quiet = lock(&setup.mirrors.quiet).clone();
+    assert!(!quiet.is_empty());
+    let expected = Some(Duration::from_secs(30));
+    assert!(quiet.iter().all(|quiet| *quiet == expected), "{quiet:?}");
 }
 
 #[test]

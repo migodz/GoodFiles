@@ -20,8 +20,8 @@ use gf_contracts::media::{
 use gf_contracts::ops::{Start, StartOperation, TaskParams};
 use gf_contracts::path::{path_from_text, path_text};
 use gf_contracts::search::{
-    CancelSearch, Excerpt, GetIndexStatus, IndexStatus, MatchMethod, QueryId, Search, SearchHit,
-    SearchParams, SearchResults, SearchScope,
+    CancelSearch, Excerpt, GetIndexStatus, IndexStatus, MatchMethod, QueryId, Search,
+    SearchFilters, SearchHit, SearchParams, SearchResults, SearchScope,
 };
 use gf_contracts::{Empty, ErrorCode, FileKind, ItemRef, TaskId};
 use gf_runtime::{
@@ -167,6 +167,14 @@ impl Files {
         self.searches.lock().unwrap().push(params.clone());
         self.delay();
         let filters = &params.filters;
+        let shown = |filters: &SearchFilters| SearchFilters {
+            show_hidden: false,
+            show_protected: false,
+            ..filters.clone()
+        };
+        // As the contract says; whether hidden items are shown does not count.
+        let nothing = format!("{:?}", SearchFilters::default());
+        let asks = !params.text.trim().is_empty() || format!("{:?}", shown(filters)) != nothing;
         let mut hits = vec![];
         for path in self.all.lock().unwrap().iter() {
             let on_disk = path_from_text(path);
@@ -188,7 +196,7 @@ impl Files {
             let fits = (filters.kinds.is_empty() || filters.kinds.contains(&kind))
                 && !filters.without_tags.iter().any(has)
                 && filters.within.as_ref().is_none_or(|w| path.starts_with(w));
-            if found && fits {
+            if asks && found && fits {
                 hits.push(SearchHit {
                     path: path.clone(),
                     name: name.into_owned(),
