@@ -274,7 +274,8 @@ fn the_password_of_the_names_says_nothing_about_the_files() {
 #[test]
 fn a_damaged_block_is_not_one_with_another_password() {
     let place = Place::new();
-    let text: String = (0..60_000).map(|n| format!("{n} ")).collect();
+    // Damaged far behind the part that shows whether the password is right.
+    let text: String = (0..300_000).map(|n| format!("{n} ")).collect();
     let small = noise(3000);
     let files = [
         ("a.txt", Some(KEY), &*small),
