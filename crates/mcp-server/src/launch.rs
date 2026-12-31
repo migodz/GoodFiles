@@ -2,8 +2,8 @@
 
 use crate::installation::starter;
 use serde_json::Value;
-use std::fs;
 use std::path::{Path, PathBuf};
+use std::{fs, io};
 
 const TURNED_OFF: &str = "The MCP server of GoodFiles is turned off. Ask the user to turn it on in \
     GoodFiles under Settings > MCP server, then try again.";
@@ -26,13 +26,15 @@ pub fn start() -> Result<(), String> {
         return Err(NOT_RUNNING.into());
     }
     std::env::current_exe()
-        .and_then(|own| {
-            let program = starter(&own);
-            // Otherwise Windows shows a message about it.
-            fs::metadata(&program)?;
-            system::launch(&program, "--background")
-        })
+        .and_then(|own| system::launch(&program(&own)?, "--background"))
         .map_err(|error| format!("{NOT_RUNNING} ({error})"))
+}
+
+/// Fails when it is not there. Otherwise Windows would show a message about it.
+fn program(own: &Path) -> io::Result<PathBuf> {
+    let program = starter(own);
+    fs::metadata(&program)?;
+    Ok(program)
 }
 
 fn turned_on(folder: &Path) -> bool {
@@ -251,6 +253,21 @@ mod system {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::installation::tests::Files;
+
+    #[test]
+    fn the_launcher_starts_the_application() {
+        let version = "versions/1.2.0/goodfiles-mcp.exe";
+        let name = Files::new("name", &[]).app("");
+        let name = name.file_name().unwrap().to_str().unwrap();
+        let files = Files::new(
+            "launch",
+            &[name, version, &format!("versions/1.2.0/{name}")],
+        );
+        assert_eq!(program(&files.path(version)).unwrap(), files.app(""));
+        let missing = Files::new("launch-missing", &[version]);
+        assert!(program(&missing.path(version)).is_err());
+    }
 
     #[test]
     fn only_a_stored_true_turns_it_on() {

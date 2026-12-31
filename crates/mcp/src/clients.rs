@@ -88,11 +88,14 @@ impl Who {
             Some(program) => place(program),
             None => format!("{program:?}"),
         };
+        // Nothing tells programs without a path apart but the process, so a permission is for
+        // this one alone. No path begins with this sign.
+        let place = program.map_or_else(|| format!("#{}", peer.process), exact);
         let given_id = given.to_lowercase();
         let file = stem().unwrap_or_default().to_lowercase();
         Some(Self {
             // No path contains this sign.
-            id: format!("{}|{given_id}", program.map(exact).unwrap_or_default()),
+            id: format!("{place}|{given_id}"),
             kind: kind(&file, &given_id),
             name: shown.unwrap_or(given),
             program: program.map(|program| visible(&program.to_string_lossy())),
@@ -255,7 +258,9 @@ impl Clients {
     }
 
     fn save(&mut self) -> Result<()> {
-        let clients = self.all()?.clone();
+        let mut clients = self.all()?.clone();
+        // The number of a process belongs to another one later.
+        clients.retain(|client| client.program.is_some());
         let bytes = serde_json::to_vec_pretty(&Stored { clients })
             .map_err(|_| gf_contracts::ErrorCode::Internal)?;
         let new = self.file.with_extension("new.json");
@@ -319,6 +324,40 @@ mod tests {
             "node"
         );
         assert_eq!(who("\u{200B}", None, connector, ""), None);
+    }
+
+    /// Its parent has ended, for example.
+    #[test]
+    fn a_program_without_a_path_is_let_in_only_as_long_as_it_runs() {
+        let caller = Caller {
+            name: "Tool".into(),
+            title: None,
+            version: None,
+        };
+        let unknown = |process| {
+            let peer = Peer {
+                process,
+                program: None,
+                started_by: None,
+            };
+            Who::new(&caller, &peer).unwrap()
+        };
+        assert_eq!(unknown(1), unknown(1));
+        assert_ne!(unknown(1).id, unknown(2).id);
+
+        let folder = std::env::temp_dir().join(format!("gf-mcp-clients-{}", std::process::id()));
+        let file = folder.join("clients.json");
+        let mut clients = Clients::new(file.clone());
+        let known = who("Tool", None, "", "/a/tool.exe").unwrap();
+        for who in [&known, &unknown(1)] {
+            let client = who.client(McpAccess::ReadOnly, vec![]);
+            clients.change(|all| all.push(client)).unwrap();
+        }
+        assert!(clients.find(&unknown(1).id).unwrap().is_some());
+        let mut later = Clients::new(file);
+        assert!(later.find(&known.id).unwrap().is_some());
+        assert_eq!(later.all().unwrap().len(), 1);
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

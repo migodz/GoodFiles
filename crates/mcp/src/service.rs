@@ -308,7 +308,7 @@ impl Line {
         *self.foreign.get_or_init(|| {
             let program = self.peer.program.as_ref();
             program.is_some_and(|program| {
-                is_connector(program) && !belong_together(&self.desk.setup.connector, program)
+                is_connector(program) && !belong_together(&self.desk.setup.program, program)
             })
         })
     }

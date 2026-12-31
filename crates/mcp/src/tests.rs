@@ -341,6 +341,7 @@ impl World {
             address: Some(address.clone()),
             data: root.join("data"),
             connector: root.join("goodfiles-mcp.exe"),
+            program: root.join("goodfiles.exe"),
             limits,
             peer: Mutex::default(),
         });
@@ -1136,6 +1137,8 @@ fn a_declined_program_never_gets_the_access_of_a_namesake() {
 #[test]
 fn a_connection_program_of_another_copy_gets_nothing() {
     let world = World::new("foreign", quick());
+    // The application is always there, unlike the program beside it.
+    fs::write(&world.desk.setup.program, "").unwrap();
     let own = world.root.join("goodfiles-mcp.exe");
     let other = world.root.join("other/goodfiles-mcp.exe");
     fs::create_dir_all(other.parent().unwrap()).unwrap();
