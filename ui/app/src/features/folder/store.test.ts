@@ -3,6 +3,7 @@ import { encodeEntries, encodeOrder } from "@goodfiles/contracts/testing";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { connect } from "../../core/bridge";
 import { activeTab, navigate, placeOf } from "../../core/navigation";
+import { useSelection } from "../../core/selection";
 import {
   chosePosition,
   clearSelection,
@@ -398,4 +399,37 @@ test("a report without news draws nothing", async () => {
   const before = get();
   progress(listing, null);
   expect(get()).toBe(before);
+});
+
+test("other features learn what is selected, in the order on screen", async () => {
+  void openFolder(place("D:\\A"));
+  const listing = await arrive("D:\\A");
+  select(2);
+  select(0, "toggle");
+  const { folder, count, entries, refs } = useSelection.getState();
+  expect({ folder, count }).toEqual({ folder: "D:\\A", count: 2 });
+  expect(entries().map(({ name }) => name)).toEqual(["a", "c"]);
+  expect(entries(1).map(({ name }) => name)).toEqual(["a"]);
+  expect(refs()).toEqual([
+    { kind: "entry", listing, entry: 0 },
+    { kind: "entry", listing, entry: 2 },
+  ]);
+  closeFolder();
+  expect(useSelection.getState()).toMatchObject({ folder: null, count: 0 });
+  expect(useSelection.getState().entries()).toEqual([]);
+});
+
+test("a position does not return in another view, but the current item does", async () => {
+  const first = place("D:\\A");
+  void openFolder(first);
+  await arrive("D:\\A");
+  select(3);
+  leaveFolder(first, 500);
+  void openFolder(place("D:\\B"));
+  await arrive("D:\\B");
+  useFolder.setState({ views: new Map([["D:\\A", "sample.tiles"]]) });
+  void openFolder(first);
+  await arrive("D:\\A");
+  expect(get().reveal).toEqual({ row: 3 });
+  useFolder.setState({ views: new Map() });
 });

@@ -5,6 +5,11 @@ const folder = { page: "folder", path: "D:\\工作\\秋季画册项目" };
 export default [
   { name: "folder", query: folder, shows: { role: "grid" } },
   {
+    name: "folder-views",
+    query: { ...folder, state: "views" },
+    shows: { role: "toolbar" },
+  },
+  {
     name: "folder-empty",
     query: { ...folder, state: "empty" },
     shows: { message: "folder.empty" },

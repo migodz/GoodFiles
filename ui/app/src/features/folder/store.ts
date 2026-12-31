@@ -13,6 +13,7 @@ import { create } from "zustand";
 import { call, HostError, on, onFrame } from "../../core/bridge";
 import { activeTab, navigate, type Place, placeOf } from "../../core/navigation";
 import { markDrawn } from "../../core/perf";
+import { noSelection, useSelection } from "../../core/selection";
 import { breadcrumbsOf, childPath } from "./path";
 import { Selection } from "./selection";
 
@@ -33,6 +34,8 @@ interface FolderState {
   reveal: Reveal | null;
   /** The keyboard was used last to move around, so the current row is marked. */
   keyboard: boolean;
+  /** `id` of the view that was chosen for a folder, by its path. */
+  views: ReadonlyMap<string, string>;
 }
 
 const nothing = {
@@ -50,6 +53,7 @@ export const useFolder = create<FolderState>(() => ({
   path: null,
   version: 0,
   keyboard: false,
+  views: new Map(),
   view: {
     sort: "name",
     descending: false,
@@ -90,6 +94,8 @@ interface Visit {
   row: number;
   /** Missing when the folder was never on screen: the current item is shown then. */
   top?: number;
+  /** The view that this position is in. */
+  view?: string | undefined;
 }
 
 /** The place that was asked for last, and the one whose items are on screen. */
@@ -109,6 +115,12 @@ const choseItems = (): void => {
 
 /** Where the reader was, by history entry. */
 const visits = new WeakMap<Place, Visit>();
+
+/** The position, unless the folder is shown in another way by now. */
+const topOf = (place: Place): number | undefined => {
+  const { top, view } = visits.get(place) ?? {};
+  return place.kind === "folder" && getState().views.get(place.path) === view ? top : undefined;
+};
 
 /** The error to show after a report. One that is over goes only when everything is there. */
 const errorAfter = (before: ErrorInfo | null, { error, complete }: ListingProgress) =>
@@ -188,7 +200,8 @@ export async function openFolder(place: FolderPlace): Promise<void> {
 function restored(listing: Listing, place: Place): Partial<FolderState> {
   const visit = visits.get(place);
   if (!visit) return {};
-  const { selected, current: name, row, top } = visit;
+  const { selected, current: name, row } = visit;
+  const top = topOf(place);
   const selection = selected.size > 0 ? Selection.of(listing.find(selected)) : Selection.none;
   let current = Math.min(row, Math.max(listing.rows - 1, 0));
   if (name !== null && listing.entryAt(current)?.name !== name) {
@@ -203,21 +216,21 @@ function goOnRestoring(listing: Listing, place: Place, still: NonNullable<typeof
   if (listing.complete) {
     returning = null;
     // Looked up only when needed: there can be 100,000 names.
-    const top = visits.get(place)?.top;
+    const top = topOf(place);
     const fromTop = top === undefined ? null : { reveal: { top } };
     const { reveal, ...items } = still.selection || !fromTop ? restored(listing, place) : fromTop;
     if (still.selection) setState(items);
     if (still.position && reveal) setState({ reveal });
   } else if (still.position) {
     // As far down as the items reach by now.
-    const top = visits.get(place)?.top;
+    const top = topOf(place);
     if (top !== undefined) setState({ reveal: { top } });
   }
 }
 
 /** Remembers the position in a folder that is about to be left. */
 export function leaveFolder(place: FolderPlace, top: number): void {
-  const { listing, current: row, selection } = getState();
+  const { listing, current: row, selection, views } = getState();
   if (place !== shown || !listing) return;
   // What could not be restored yet is still true the next time.
   const before = visits.get(place);
@@ -228,7 +241,9 @@ export function leaveFolder(place: FolderPlace, top: number): void {
   };
   visits.set(place, {
     ...items,
-    ...(returning?.position ? before?.top !== undefined && { top: before.top } : { top }),
+    ...(returning?.position
+      ? before?.top !== undefined && { top: before.top, view: before.view }
+      : { top, view: views.get(place.path) }),
   });
 }
 
@@ -297,7 +312,27 @@ export const isReading = ({ listing, error, loading }: FolderState): boolean =>
 /** Keys that move around or open something. */
 const MOVES = /^(Arrow|Page|Home$|End$|Enter$|Tab$| $)/;
 
+/** Tells other features what is selected, whichever page they are written for. */
+function tellSelection({ opened, listing, selection }: FolderState): void {
+  if (!opened || !listing) {
+    useSelection.setState(noSelection);
+    return;
+  }
+  const ids = () => selection.in(listing.ids());
+  useSelection.setState({
+    folder: opened.path,
+    capabilities: opened.capabilities,
+    count: selection.size,
+    entries: (most) =>
+      Array.from(ids().subarray(0, most), (id) => listing.entry(id)).filter((e) => e !== null),
+    refs: () => Array.from(ids(), (entry) => ({ kind: "entry", listing: opened.listing, entry })),
+  });
+}
+
 export function setup(): void {
+  useFolder.subscribe((now, before) => {
+    if (now.selection !== before.selection || now.opened !== before.opened) tellSelection(now);
+  });
   onFrame((frame) => {
     const { listing, version, current, selection } = getState();
     if (!listing || frame.listing !== listing.id) {

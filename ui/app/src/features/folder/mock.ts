@@ -123,6 +123,8 @@ function interrupt(host: MockHost, listing: number, code: ErrorCode): void {
 }
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+if (startParams.state === "views") (await import("./sample-view")).installSampleView();
+
 let failures = startParams.state === "offline" ? 1 : 0;
 
 /**
@@ -130,7 +132,7 @@ let failures = startParams.state === "offline" ? 1 : 0;
  * `parts` (half of the rows, then all), `interrupted` (an error after some rows, gone after a
  * refresh), `stopped` (the same after the user stopped it), `failing` (the same with an error
  * that has no words of its own here), `opening` (no answer), `slow`, `error`, `offline` (works on the second try), `gone`
- * (refreshing finds the folder deleted), `changing` (refreshing finds one file more, one less).
+ * (refreshing finds the folder deleted), `views` (a second view can be chosen), `changing` (refreshing finds one file more, one less).
  */
 export default {
   "browse.open": async ({ path, view }, host) => {
