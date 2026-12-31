@@ -14,8 +14,9 @@ use windows::Win32::Foundation::{
     ERROR_NOT_SUPPORTED,
 };
 use windows::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_DIRECTORY, FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_BOTH_DIR_INFO,
-    FILE_LIST_DIRECTORY, FileIdBothDirectoryInfo, GetFileInformationByHandleEx,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_ID_BOTH_DIR_INFO, FILE_LIST_DIRECTORY, FileIdBothDirectoryInfo,
+    GetFileInformationByHandleEx,
 };
 
 /// An item as its folder knows it. For a file with several names, times can be those of the last
@@ -25,6 +26,9 @@ pub struct Entry {
     pub name: OsString,
     pub attributes: u32,
     pub folder: bool,
+    /// Points somewhere else, so that its contents are not here. Files of cloud services, and
+    /// compressed or deduplicated ones, have reparse points too, but are where they seem.
+    pub link: bool,
     /// In units of 100 ns since 1601.
     pub times: Times,
 }
@@ -37,10 +41,14 @@ pub struct Times {
 }
 
 impl Entry {
-    fn new(attributes: u32) -> Self {
+    pub fn new(attributes: u32, tag: u32) -> Self {
+        /// Bit of the tags that stand for another place.
+        const SURROGATE: u32 = 0x2000_0000;
+        let reparse = attributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0;
         Self {
             attributes,
             folder: attributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0,
+            link: reparse && tag & SURROGATE != 0,
             ..Self::default()
         }
     }
@@ -129,7 +137,11 @@ fn each_entry(buffer: &[u8], found: &mut impl FnMut(Entry) -> ControlFlow<()>) -
                     modified: time_at(offset_of!(FILE_ID_BOTH_DIR_INFO, LastWriteTime)),
                     accessed: time_at(offset_of!(FILE_ID_BOTH_DIR_INFO, LastAccessTime)),
                 },
-                ..Entry::new(u32_at(offset_of!(FILE_ID_BOTH_DIR_INFO, FileAttributes)))
+                ..Entry::new(
+                    u32_at(offset_of!(FILE_ID_BOTH_DIR_INFO, FileAttributes)),
+                    // Holds the tag when there is a reparse point.
+                    u32_at(offset_of!(FILE_ID_BOTH_DIR_INFO, EaSize)),
+                )
             })?;
         }
         match u32_at(0) {
@@ -202,6 +214,8 @@ fn simple_entries(
         }
         let entry = entry?;
         let metadata = entry.metadata()?;
+        // Without the tag, a reparse point may lead anywhere.
+        let tag = if metadata.is_symlink() { u32::MAX } else { 0 };
         let next = found(Entry {
             name: entry.file_name(),
             times: Times {
@@ -209,7 +223,7 @@ fn simple_entries(
                 modified: metadata.last_write_time(),
                 accessed: metadata.last_access_time(),
             },
-            ..Entry::new(metadata.file_attributes())
+            ..Entry::new(metadata.file_attributes(), tag)
         });
         if next.is_break() {
             break;
@@ -252,7 +266,7 @@ mod tests {
             .unwrap();
             assert_eq!(found.len(), many + 2);
             let file = &found[&OsString::from("说明.txt")];
-            assert!(!file.folder);
+            assert!(!file.folder && !file.link);
             let itself = std::fs::metadata(folder.path().join("说明.txt")).unwrap();
             assert_eq!(file.times.modified, itself.last_write_time());
             assert_eq!(file.times.created, itself.creation_time());
@@ -283,6 +297,17 @@ mod tests {
             ControlFlow::Continue(())
         });
         assert_eq!(gone.unwrap_err().code(), ERROR_FILE_NOT_FOUND.to_hresult());
+    }
+
+    #[test]
+    fn a_link_is_told_from_other_reparse_points() {
+        const JUNCTION: u32 = 0xA000_0003;
+        const CLOUD: u32 = 0x9000_001A;
+        let attributes = FILE_ATTRIBUTE_DIRECTORY.0 | FILE_ATTRIBUTE_REPARSE_POINT.0;
+        assert!(Entry::new(attributes, JUNCTION).link);
+        assert!(!Entry::new(attributes, CLOUD).link);
+        // Without a reparse point the field is the size of extended attributes.
+        assert!(!Entry::new(FILE_ATTRIBUTE_DIRECTORY.0, JUNCTION).link);
     }
 
     #[test]

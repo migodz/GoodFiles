@@ -12,7 +12,7 @@ use windows::Win32::Storage::FileSystem::{
     FILE_ID_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdInfo,
     GetFileInformationByHandle, GetFileInformationByHandleEx, OPEN_EXISTING,
 };
-use windows::core::HSTRING;
+use windows::core::{HSTRING, PWSTR};
 
 /// A handle that closes itself.
 pub struct Handle(pub HANDLE);
@@ -157,6 +157,22 @@ pub fn whole_drive(path: &Path) -> Option<char> {
 pub fn path(buffer: &[u16]) -> PathBuf {
     let end = buffer.iter().position(|&unit| unit == 0);
     OsString::from_wide(&buffer[..end.unwrap_or(buffer.len())]).into()
+}
+
+/// Takes a text that Windows allocated for the caller with `CoTaskMemAlloc`.
+///
+/// # Safety
+/// `text` must be such a text, not used after this.
+pub unsafe fn owned(text: PWSTR) -> OsString {
+    if text.is_null() {
+        return OsString::new();
+    }
+    // SAFETY: as the caller promises.
+    unsafe {
+        let copy = OsString::from_wide(text.as_wide());
+        windows::Win32::System::Com::CoTaskMemFree(Some(text.0.cast_const().cast()));
+        copy
+    }
 }
 
 /// Reading such a file would download it first.

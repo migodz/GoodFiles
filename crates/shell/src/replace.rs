@@ -71,10 +71,6 @@ use windows::core::{HSTRING, w};
 pub enum Workplace {
     /// In a hidden folder that only the current user can open. There is room for files that the
     /// code of other applications may put beside the copy.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by the change that follows")
-    )]
     Apart,
     /// In the folder of the file, for contents that say where other files are from there.
     Beside,

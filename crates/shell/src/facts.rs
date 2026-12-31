@@ -72,10 +72,12 @@ fn facts(paths: &[PathBuf], stop: &CancelToken) -> Result<ItemFacts> {
 
 /// What the file system says about an item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Stamp {
-    attributes: u32,
-    folder: bool,
-    times: Times,
+pub struct Stamp {
+    pub attributes: u32,
+    pub folder: bool,
+    /// Leads to another place.
+    pub link: bool,
+    pub times: Times,
 }
 
 impl From<&Metadata> for Stamp {
@@ -83,6 +85,7 @@ impl From<&Metadata> for Stamp {
         Self {
             attributes: item.file_attributes(),
             folder: item.file_attributes() & FILE_ATTRIBUTE_DIRECTORY.0 != 0,
+            link: item.is_symlink(),
             times: Times {
                 created: item.creation_time(),
                 modified: item.last_write_time(),
@@ -97,13 +100,14 @@ impl From<&Entry> for Stamp {
         Self {
             attributes: entry.attributes,
             folder: entry.folder,
+            link: entry.link,
             times: entry.times,
         }
     }
 }
 
 /// Links are not followed. Ends early when `found` breaks off.
-fn each_stamp(
+pub fn each_stamp(
     paths: &[PathBuf],
     stop: &CancelToken,
     mut found: impl FnMut(&Path, Stamp) -> ControlFlow<()>,
