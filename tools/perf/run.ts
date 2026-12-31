@@ -1,7 +1,8 @@
 // Measures the built application on Windows. See docs/architecture/performance.md.
 //
 //   pnpm perf                         measures target/release/goodfiles.exe
-//   pnpm perf --base <exe>            also measures another build, in turns, and compares
+//   pnpm perf --base <exe>            also measures another build, in turns, and compares;
+//                                     measures again what seems worse before it says so
 //   pnpm perf --budgets               fails when a budget of the reference computer is missed
 //   pnpm perf --memory                shows only the memory, step by step and by process
 //   pnpm perf --rounds 20             starts of each build; an acceptance run needs 20
@@ -34,7 +35,7 @@ import {
   selectAll,
   sort,
 } from "./measures.ts";
-import { budgets, compare, percentile, type Samples } from "./stats.ts";
+import { budgets, judge, type Parts, partsFor, percentile, type Samples } from "./stats.ts";
 
 const { values: options } = parseArgs({
   options: {
@@ -251,45 +252,71 @@ try {
     { stdio: "inherit" },
   );
   const build = (name: string, exe: string): Build => ({ name, exe, samples: {}, memory: {} });
-  const builds = [build("candidate", options.app)];
-  if (options.base) builds.push(build("base", options.base));
-  // The first start of each build fills the caches and is not counted.
-  for (let i = 0; i <= Number(options.rounds); i++) {
-    for (const build of builds) {
-      const data = join(work, build.name);
-      mkdirSync(data, { recursive: true });
-      const used = i === 0 ? { ...build, samples: {}, memory: {} } : build;
-      if (options.memory) await memorySteps(used, files, data);
-      else {
-        await round(used, files, data);
-        if (i > 0) await lookAtRows(used, files, data);
+  const candidate = build("candidate", options.app);
+  const base = options.base ? build("base", options.base) : undefined;
+  const builds = base ? [candidate, base] : [candidate];
+  const folderOf = ({ name }: Build) => join(work, name);
+  const measure = async (parts: Parts) => {
+    for (let i = 0; i < Number(options.rounds); i++) {
+      for (const build of builds) {
+        if (options.memory) await memorySteps(build, files, folderOf(build));
+        else {
+          if (parts.round) await round(build, files, folderOf(build));
+          if (parts.rows) await lookAtRows(build, files, folderOf(build));
+        }
       }
     }
+  };
+  /** Shows and stores everything measured so far, and says whether the budgets are met. */
+  const showAll = () => {
+    const met = options.memory || report(candidate.name, candidate.samples);
+    if (base && !options.memory) report(base.name, base.samples);
+    for (const { name, memory } of builds) report(`${name}: memory in MB by process`, memory);
+    mkdirSync(join(options.out, ".."), { recursive: true });
+    const memory = Object.fromEntries(builds.map((b) => [b.name, b.memory]));
+    const samples = Object.fromEntries(builds.map((b) => [b.name, b.samples]));
+    writeFileSync(options.out, JSON.stringify({ ...samples, memory }, null, 2));
+    return met;
+  };
+
+  // The first start of each build fills the caches and is not counted.
+  for (const build of builds) {
+    mkdirSync(folderOf(build), { recursive: true });
+    const unused = { ...build, samples: {}, memory: {} };
+    if (options.memory) await memorySteps(unused, files, folderOf(build));
+    else await round(unused, files, folderOf(build));
   }
-  const [candidate, base] = builds;
-  if (!candidate) throw new Error("Nothing was measured");
-  const met = options.memory || report(candidate.name, candidate.samples);
-  let failed = options.budgets && !met;
+  await measure({ round: true, rows: true });
+  // Before the comparison, so that the results are there even if measuring again fails.
+  let met = showAll();
+  let failed = false;
   if (base && !options.memory) {
-    report(base.name, base.samples);
-    const changes = compare(base.samples, candidate.samples);
+    const { suspects, worse, changes } = await judge(
+      base.samples,
+      candidate.samples,
+      async (names, first) => {
+        // biome-ignore lint/suspicious/noConsole: the table is the output of this tool
+        console.table(first);
+        process.stdout.write(`\nPerhaps worse, so measured again: ${names.join(", ")}\n`);
+        await measure(partsFor(names));
+        // More samples may show that a budget is missed, but not excuse that it was.
+        met = showAll() && met;
+      },
+    );
     // biome-ignore lint/suspicious/noConsole: the table is the output of this tool
     console.table(changes);
-    failed ||= changes.some((change) => change.worse);
+    if (suspects.length > 0) {
+      const result = worse.length > 0 ? `worse: ${worse.join(", ")}` : "nothing is worse";
+      process.stdout.write(`\nWith all samples of both measurements, ${result}\n`);
+      const cleared = suspects.filter((name) => !worse.includes(name));
+      if (cleared.length > 0 && process.env.GITHUB_ACTIONS) {
+        const text = `Seemed worse, but not with twice the samples: ${cleared.join(", ")}`;
+        process.stdout.write(`::warning title=Speed::${text}\n`);
+      }
+    }
+    failed = worse.length > 0;
   }
-  for (const { name, memory } of builds) report(`${name}: memory in MB by process`, memory);
-  mkdirSync(join(options.out, ".."), { recursive: true });
-  writeFileSync(
-    options.out,
-    JSON.stringify(
-      {
-        ...Object.fromEntries(builds.map((b) => [b.name, b.samples])),
-        memory: Object.fromEntries(builds.map((b) => [b.name, b.memory])),
-      },
-      null,
-      2,
-    ),
-  );
+  failed ||= options.budgets && !met;
   // Last, so that the other results are there all the same.
   const covered = builds.filter(
     ({ samples }) => !options.memory && !samples["start: usable"]?.length,

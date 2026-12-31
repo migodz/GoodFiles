@@ -597,37 +597,6 @@ pub struct ItemFacts {
     pub hidden: Option<bool>,
 }
 
-/// Counts items with everything inside. Answered at once; `shell.measured` follows.
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct StartMeasure {
-    /// Number chosen by the interface, unique in the window.
-    pub measure: u32,
-    pub items: Vec<ItemRef>,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, TS)]
-pub struct StopMeasure {
-    pub measure: u32,
-}
-
-/// Items with everything inside, for the properties. Sent several times a second to the window
-/// that asked. The size of folders in a list comes from `browse`.
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct Measured {
-    pub measure: u32,
-    pub files: f64,
-    /// Without the items themselves.
-    pub folders: f64,
-    pub bytes: f64,
-    /// Space on the disk. Less than `bytes` for compressed files and those only online.
-    pub allocated_bytes: f64,
-    /// Folders that could not be read; the sums are then too small.
-    pub unreadable: u32,
-    /// Nothing follows, also after `shell.stopMeasure`.
-    pub finished: bool,
-}
-
 /// Area for the preview program of another application, in CSS pixels. Its window lies over the
 /// page, so the interface moves it with the page and hides it below menus and dialogs.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -691,8 +660,6 @@ contract! {
         /// Folders pinned in File Explorer, to be taken over at the first start.
         GetQuickAccess = "shell.quickAccess" (Empty) -> ShellPaths;
         GetFacts = "shell.facts" (ShellItems) -> ItemFacts;
-        Measure = "shell.measure" (StartMeasure) -> Empty;
-        StopMeasuring = "shell.stopMeasure" (StopMeasure) -> Empty;
         /// Fails with `unsupported` when no preview program is installed for the item.
         PlacePreviewProgram = "shell.placePreview" (PlacePreview) -> Empty;
         GetNewFileTypes = "shell.newFileTypes" (Empty) -> NewFileTypes;
@@ -709,7 +676,6 @@ contract! {
         NotificationActivated = "shell.notificationActivated";
         GlobalShortcutPressed = "shell.globalShortcutPressed";
         DriveRemoval = "shell.driveRemoval";
-        Measured = "shell.measured";
         Received = "shell.received";
     }
 }
