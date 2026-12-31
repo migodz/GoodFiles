@@ -1,6 +1,7 @@
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 import { icons } from "./vite/icons.ts";
+import { messages } from "./vite/messages.ts";
 import { startSize } from "./vite/start-size.ts";
 
 // `vite build` makes the interface that ships. `vite build --mode mock` also includes the
@@ -8,6 +9,7 @@ import { startSize } from "./vite/start-size.ts";
 export default defineConfig(({ mode }) => ({
   plugins: [
     react(),
+    messages(),
     icons({ strict: mode !== "production" }),
     mode === "production" && startSize({ limit: 420_000 }),
   ],
