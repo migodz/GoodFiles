@@ -10,6 +10,7 @@ use crate::priority::{self, Background};
 use gf_install::{Installation, PackageError, PublicKey, Release, Source, version_of};
 use semver::Version;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
@@ -136,7 +137,7 @@ impl Updater {
                 channel: setup.settings.channel,
                 asked: None,
                 left_preview: false,
-                declined: None,
+                declined: BTreeMap::new(),
                 cancelled: false,
                 stopping: false,
             }),
@@ -182,7 +183,8 @@ impl Updater {
     pub fn cancel(&self) {
         let mut inner = self.shared.lock();
         if let Status::Downloading { version, .. } = &inner.status {
-            inner.declined = Some((version.clone(), Moment::now()));
+            let version = version.clone();
+            inner.declined.insert(version, Moment::now());
         }
         let asked = inner.asked.min(Some(Request::Check));
         inner.asked = asked.filter(|request| *request != Request::Automatic);
@@ -221,8 +223,8 @@ struct Inner {
     asked: Option<Request>,
     /// A preview that waits for the next start is still to be taken back.
     left_preview: bool,
-    /// The user has cancelled the download of this version, and when.
-    declined: Option<(Version, Moment)>,
+    /// When the user has cancelled the download of which versions.
+    declined: BTreeMap<Version, Moment>,
     cancelled: bool,
     stopping: bool,
 }
@@ -235,7 +237,7 @@ impl Inner {
     fn configure(&mut self, settings: Settings) {
         let old = std::mem::replace(&mut self.settings, settings);
         if settings.automatic && !old.automatic {
-            self.declined = None;
+            self.declined.clear();
         }
         if settings.channel != old.channel {
             self.left_preview = settings.channel == Channel::Stable;
@@ -506,7 +508,7 @@ impl Worker {
             return Ok(());
         }
         if request == Request::Download {
-            shared.lock().declined = None;
+            shared.lock().declined.remove(version);
         } else if !self.is_automatic(version) {
             return Ok(());
         }
@@ -516,20 +518,25 @@ impl Worker {
         };
         self.set(downloading(0));
         // Only this takes long. It does not hold `state.lock`, for which the launcher waits.
-        let background = (request != Request::Download).then(Background::begin);
+        let mut background = (request != Request::Download).then(Background::begin);
         let prepared = self.installation.prepare(
             &release,
             &mut *web.source(&feed::package_address(version)),
             &mut |progress| {
-                priority::lifted(|| {
+                let (go_on, is_awaited) = priority::lifted(|| {
                     let percent = (progress.done * 100).checked_div(progress.total);
                     self.set(downloading(percent.unwrap_or(0) as u8));
-                    if cancelled() {
-                        ControlFlow::Break(())
-                    } else {
-                        ControlFlow::Continue(())
-                    }
-                })
+                    let is_awaited = shared.lock().asked == Some(Request::Download);
+                    (!cancelled(), is_awaited)
+                });
+                if is_awaited {
+                    background = None;
+                }
+                if go_on {
+                    ControlFlow::Continue(())
+                } else {
+                    ControlFlow::Break(())
+                }
             },
         );
         drop(background);
@@ -604,9 +611,8 @@ impl Worker {
     /// Whether to download the version without being asked.
     fn is_automatic(&self, version: &Version) -> bool {
         let inner = self.shared.lock();
-        let is_declined = inner.declined.as_ref().is_some_and(|(declined, since)| {
-            declined == version && since.elapsed() < self.timing.day
-        });
+        let declined = inner.declined.get(version);
+        let is_declined = declined.is_some_and(|since| since.elapsed() < self.timing.day);
         inner.settings.automatic && !is_declined
     }
 
