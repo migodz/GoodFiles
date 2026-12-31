@@ -22,7 +22,7 @@ mark("ui:script");
 if (__MOCK__ && !inHost) connect(await (await import("./core/mock")).mockTransport());
 else connect(hostTransport);
 
-await Promise.all([loadEnvironment(), loadSettings()]);
+await loadEnvironment(loadSettings());
 for (const feature of features()) feature.setup?.();
 listenForShortcuts();
 
