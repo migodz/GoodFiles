@@ -20,7 +20,7 @@ pub use conflicts::{Conflicts, Rest, TOLERANCE, describe};
 use crate::control::Control;
 use crate::disk::{Disk, Facts, ItemKind};
 use crate::effects::{Effect, Recorder, Stamp};
-use crate::names::numbered;
+use crate::names::{key, numbered};
 use crate::paths::shown;
 use crate::trouble::{self, Verdict};
 use crate::work::Tools;
@@ -208,6 +208,8 @@ struct Root {
     stamp: Mutex<Stamp>,
     /// The source folder was deleted.
     gone: AtomicBool,
+    /// Keys of items inside that have an effect of their own, see [`Run::is_recorded`].
+    apart: Mutex<HashSet<Vec<u16>>>,
 }
 
 struct Item {
@@ -304,6 +306,8 @@ struct Run<'a> {
     again: Mutex<Vec<Item>>,
     failures: Mutex<Vec<Failure>>,
     temporary: AtomicU32,
+    /// Copies that were given up and could not be deleted yet.
+    left: Mutex<Vec<PathBuf>>,
     staged: Mutex<HashSet<PathBuf>>,
     /// Large files are copied one at a time, which hard disks need and others do not mind.
     large: Mutex<()>,
@@ -449,6 +453,7 @@ impl<'a> Transfer<'a> {
             walk.count_again(now.0 - before.0, now.1 - before.1);
             walk.finish()
         });
+        run.clear_left();
         Outcome {
             failures: std::mem::take(&mut lock(&run.failures)),
             folders,
@@ -504,6 +509,7 @@ impl<'a> Run<'a> {
             again: Mutex::default(),
             failures: Mutex::default(),
             temporary: AtomicU32::new(0),
+            left: Mutex::default(),
             staged: Mutex::default(),
             large: Mutex::default(),
             replacing: Mutex::default(),
@@ -743,6 +749,22 @@ impl<'a> Run<'a> {
 }
 
 impl Root {
+    fn new(effect: u64, item: &Item) -> Self {
+        Self {
+            effect,
+            source: item.source.clone(),
+            path: item.target.clone(),
+            stamp: Mutex::default(),
+            gone: AtomicBool::new(false),
+            apart: Mutex::default(),
+        }
+    }
+
+    /// Notes that an item in it is an effect of its own.
+    fn set_apart(&self, path: &Path) {
+        lock(&self.apart).insert(key(path.as_os_str()));
+    }
+
     fn add(&self, path: &Path, facts: &Facts) {
         let below = path.strip_prefix(&self.path).unwrap_or(path);
         lock(&self.stamp).add(Stamp::of(below, facts));

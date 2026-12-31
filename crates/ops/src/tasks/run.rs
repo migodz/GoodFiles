@@ -557,6 +557,8 @@ impl Task {
         let tries = !is_end(inner.attempt.state()) || !inner.turns.is_empty();
         if inner.failed.is_empty() && !tries {
             self.recycled.forget();
+            // It cannot be tried again, but stays in the list.
+            inner.attempt.conflicts.forget();
         }
     }
 

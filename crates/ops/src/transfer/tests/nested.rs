@@ -318,3 +318,46 @@ fn a_decision_is_never_missed_while_it_comes() {
         assert_eq!(conflicts.take_decided().len(), 1);
     }
 }
+
+/// As when both are found in a search. The folder is united with another one, or goes to another
+/// drive.
+#[test]
+fn an_item_goes_with_the_selected_folder_around_it() {
+    for (drives, there) in [(true, true), (true, false), (false, true), (false, false)] {
+        for turned in [true, false] {
+            let place = Place::new();
+            place.put("a/y/g/x", "inside");
+            place.put("a/y/z", "beside");
+            fs::create_dir_all(place.at(if there { "b/y" } else { "b" })).unwrap();
+            let mut entries = vec![
+                place.entry("a/y", "b/y"),
+                place.entry("a/y/g", "b/g"),
+                place.entry("a/y/g/x", "b/x"),
+            ];
+            if turned {
+                entries.reverse();
+            }
+            let disk = if drives { place.drives() } else { place.disk() };
+            let (outcome, notes) = MOVE.rest(Resolution::Merge).run(&disk, entries);
+            assert_eq!(codes(&outcome), []);
+            let wanted = all(&[("b/y/g/x", "inside"), ("b/y/z", "beside")]);
+            assert_eq!(texts(&place, ""), wanted, "{drives} {there} {turned}");
+            let of_x = notes.done().into_iter().filter(|effect| match effect {
+                Effect::Moved { from, .. } => from.ends_with("x"),
+                _ => false,
+            });
+            assert!(of_x.count() <= 1);
+        }
+    }
+}
+
+/// A folder that is in its place already takes nothing along.
+#[test]
+fn an_item_leaves_a_selected_folder_that_stays() {
+    let place = Place::new();
+    place.put("a/y/x", "inside");
+    let entries = vec![place.entry("a/y", "a/y"), place.entry("a/y/x", "a/x")];
+    let (outcome, _) = MOVE.run(&place.disk(), entries);
+    assert_eq!(codes(&outcome), []);
+    assert_eq!(texts(&place, ""), all(&[("a/x", "inside")]));
+}

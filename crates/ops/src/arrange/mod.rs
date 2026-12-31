@@ -375,7 +375,9 @@ impl Arrange {
                 .map(|entry| (entry.source.clone(), entry.target.clone()))
                 .collect();
             let sources = entries.iter().map(|entry| entry.source.clone()).collect();
-            self.track.begin(targets, sources);
+            let waiting = blocked.0.moves.iter().chain(&self.list.moves);
+            let awaited = waiting.map(|relocation| relocation.from.clone());
+            self.track.begin(targets, sources, awaited.collect());
             let emptied: Vec<PathBuf> = folders.iter().map(|f| f.source().to_owned()).collect();
             let outcome = Transfer {
                 verify: self.verify,

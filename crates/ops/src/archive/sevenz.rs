@@ -20,9 +20,10 @@ use sevenz_rust2::{
 use std::cell::Cell;
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
 
-/// A decoder does not get so far with data that was decrypted with a wrong password: of 200,000
-/// attempts with random data, the best one reached 1.7 KB.
-const FAR: u64 = 16 << 10;
+/// A decoder does not get so far with data that was decrypted with a wrong password. Up to 64 KB can
+/// come without an error, because LZMA2 has parts that are not compressed: of 20,000 wrong
+/// passwords, one reached 64 KB and none 128 KB.
+const FAR: u64 = 128 << 10;
 
 /// Unpacking one file means unpacking its block up to there.
 const BLOCK: u64 = 256 << 20;

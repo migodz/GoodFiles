@@ -18,8 +18,8 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 /// State of the walking thread.
@@ -149,11 +149,49 @@ impl<'a> Walk<'a> {
             self.run.total(&item, items, bytes);
             self.stack.push(item);
         }
-        self.know_sources(refused);
+        self.know_sources(&refused);
+        if self.sources.inside && self.leave_to_folders() {
+            self.sources = Sources::default();
+            self.know_sources(&refused);
+        }
+    }
+
+    /// Takes out items that go with a folder around them, which was selected, too, as in the
+    /// results of a search. Otherwise it would depend on the order whether they are in the new
+    /// folder, beside it, or both. Copies are made of both. Returns whether there were any.
+    fn leave_to_folders(&mut self) -> bool {
+        let with = self.run.with;
+        if with.mode != Mode::Move || with.exact.is_some() {
+            return false;
+        }
+        let items = std::mem::take(&mut self.stack);
+        let mut folders = HashSet::new();
+        let goes = |item: &&Item| {
+            let stays = item.decision.map(|d| d.resolution) == Some(Resolution::Skip);
+            item.facts.is_folder() && !stays
+        };
+        for item in items.iter().filter(goes) {
+            let source = self.path_of(&item.source);
+            // One that is in its place already takes nothing along.
+            if source != self.path_of(&item.target) {
+                folders.insert(source);
+            }
+        }
+        let count = items.len();
+        for item in items {
+            let path = self.path_of(&item.source);
+            if names::folders(&path).any(|above| folders.contains(above)) {
+                let (items, bytes) = self.run.weigh(&item);
+                self.run.total(&item, -items, -bytes);
+            } else {
+                self.stack.push(item);
+            }
+        }
+        self.stack.len() < count
     }
 
     /// Looks whether sources and targets are in the places of others, or in them.
-    fn know_sources(&mut self, refused: Vec<(PathBuf, Option<FileId>)>) {
+    fn know_sources(&mut self, refused: &[(PathBuf, Option<FileId>)]) {
         let mut sources = Sources {
             ids: (self.stack.iter().map(|item| item.facts.id))
                 .chain(refused.iter().map(|(_, id)| *id))
@@ -185,7 +223,7 @@ impl<'a> Walk<'a> {
         }
         self.stack = items;
         for (path, _) in refused {
-            let path = self.path_of(&path);
+            let path = self.path_of(path);
             folders_above(&path, &mut sources.around);
             sources.paths.insert(path);
         }
@@ -670,21 +708,14 @@ impl<'a> Walk<'a> {
         if action == Some(Action::KeepBoth) {
             item.target = run.name_beside(item.both.take(), &wanted, true, &mut number);
         }
+        let recorded = run.is_recorded(&item, action);
         let root = loop {
             let mut root = None;
-            if item.root.is_none() {
+            if recorded {
                 let effect = with.arrival(&item.source, &item.target, Stamp::default(), true);
                 match run.announce(&[(effect, None)]) {
                     Ok(ids) => {
-                        root = ids.first().map(|id| {
-                            Arc::new(Root {
-                                effect: *id,
-                                source: item.source.clone(),
-                                path: item.target.clone(),
-                                stamp: Mutex::default(),
-                                gone: AtomicBool::new(false),
-                            })
-                        });
+                        root = ids.first().map(|id| Arc::new(Root::new(*id, &item)));
                     }
                     Err(error) => {
                         run.restore(cleared, &wanted);
@@ -746,7 +777,9 @@ impl<'a> Walk<'a> {
         }
         drop(claim);
         if let Some(root) = &root {
-            item.root = Some(root.clone());
+            if let Some(around) = item.root.replace(root.clone()) {
+                around.set_apart(&item.target);
+            }
             self.roots.push(root.clone());
             if !with.moving() {
                 with.watch.created(&item.target);
@@ -829,7 +862,8 @@ impl<'a> Walk<'a> {
         }
         let mut settled = vec![];
         let whole = with.control.check().is_ok() && lock(&run.failures).is_empty();
-        for root in self.roots {
+        // Those inside others first: what is in a folder that moves stays as it is then.
+        for root in self.roots.into_iter().rev() {
             let gone = root.gone.load(Ordering::Relaxed);
             if with.moving() {
                 with.arrived(&root.source, &root.path, gone);
@@ -973,6 +1007,10 @@ fn tell_parts(with: &Transfer<'_>, root: &Root) {
             let stays = left.as_ref().is_none_or(|left| left.contains(&key(&name)));
             both += usize::from(stays);
             let paths = (source.join(&name), target.join(&name));
+            if lock(&root.apart).contains(&key(paths.1.as_os_str())) {
+                // Was told with its own old name.
+                continue;
+            }
             // Everything in a folder that is gone from there has arrived with it.
             if stays && facts.is_folder() {
                 open.push(paths.clone());

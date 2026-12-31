@@ -1,7 +1,7 @@
 //! Copying groups of files, and giving items their final names.
 
 use super::conflicts::{Action, Existing, hash_of};
-use super::{Item, Mode, NUMBERS, Run, lock};
+use super::{Item, Mode, NUMBERS, REPEATS, Run, lock};
 use crate::disk::{Facts, ItemKind};
 use crate::effects::{Effect, Stamp};
 use crate::names::key;
@@ -97,6 +97,9 @@ const BYTES: u64 = 64 << 20;
 const TIME: Duration = Duration::from_millis(500);
 const LARGE: u64 = 8 << 20;
 
+/// Between two attempts to delete a copy.
+const PAUSE: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 20 });
+
 /// Tells the queue about finished work, also when a thread panics.
 struct Taken<'a, 'b>(&'a Run<'b>, usize);
 
@@ -125,6 +128,13 @@ impl Run<'_> {
             }
             self.commit(group);
         }
+    }
+
+    /// Whether the arrival of an item is an effect of its own. What is in a new folder comes and
+    /// goes with it, except for an item that got another name than in the source folder: undoing
+    /// has to give it the old one again.
+    pub(super) fn is_recorded(&self, item: &Item, action: Option<Action>) -> bool {
+        item.root.is_none() || (self.with.mode == Mode::Move && action == Some(Action::KeepBoth))
     }
 
     /// `None` when it was cancelled or failed.
@@ -177,11 +187,13 @@ impl Run<'_> {
             let temporary = self.temporary_name(folder);
             let large = item.facts.kind == ItemKind::File && item.facts.size >= LARGE;
             let _alone = large.then(|| lock(&self.large));
-            with.disk.copy(&item.source, &temporary, &mut |more| {
+            let copied = with.disk.copy(&item.source, &temporary, &mut |more| {
                 *bytes += more;
                 self.copied(item, more.cast_signed());
                 with.control.moved(more)
-            })?;
+            });
+            // Should have left nothing behind, but perhaps could not delete it.
+            copied.inspect_err(|_| self.remove_temporary(&temporary))?;
             Ok((expected, temporary))
         }
     }
@@ -221,7 +233,7 @@ impl Run<'_> {
                 both: copied.item.both.clone(),
                 prepared: true,
                 judged: self.judged(&copied.item, copied.action),
-                record: copied.item.root.is_none().then_some((source, stamp)),
+                record: (self.is_recorded(&copied.item, copied.action)).then_some((source, stamp)),
             }
         });
         let placed = self.place(places.collect());
@@ -319,13 +331,24 @@ impl Run<'_> {
         let moved = with.moving() && (removed.is_ok() || with.is_gone(source));
         let kept = moved || !with.moving() || !self.take_back(&copied, &mut placed);
         if kept {
-            if let Some(root) = &copied.item.root {
+            if let Some(root) = &copied.item.root
+                && placed.effect.is_none()
+            {
                 root.add(&placed.to, &copied.copy);
             } else {
+                if let Some(root) = &copied.item.root {
+                    root.set_apart(&placed.to);
+                }
                 placed.tell_replaced(self);
                 with.arrived(source, &placed.to, moved);
             }
         }
+        // Before the arrival: until then the name belonged to the other item.
+        settled.extend(
+            placed
+                .cleared
+                .map(|cleared| cleared.result(&copied.item.target)),
+        );
         let stamp = Stamp::of(Path::new(""), &copied.copy);
         if let Some(id) = placed.effect {
             // Undoing leaves a file that took the place of another one for good, see `clear`.
@@ -333,11 +356,6 @@ impl Run<'_> {
             let effect = (kept && !placed.lost).then_some(effect);
             settled.push((id, effect));
         }
-        settled.extend(
-            placed
-                .cleared
-                .map(|cleared| cleared.result(&copied.item.target)),
-        );
         match removed {
             Err(error) if !moved => {
                 // It counts among the failures now, also when its copy is still there.
@@ -427,8 +445,28 @@ impl Run<'_> {
     }
 
     fn remove_temporary(&self, path: &Path) {
-        if let Ok(facts) = self.with.disk.facts(path) {
-            let _ = self.with.disk.remove_file(path, &facts);
+        if !self.is_removed(path) {
+            lock(&self.left).push(path.to_owned());
+        }
+    }
+
+    fn is_removed(&self, path: &Path) -> bool {
+        match self.with.disk.facts(path) {
+            Ok(facts) => self.with.disk.remove_file(path, &facts).is_ok(),
+            Err(e) => e.kind() == ErrorKind::NotFound,
+        }
+    }
+
+    /// Deletes copies for which that failed before, such as those that another program was
+    /// reading. Nobody would do that later.
+    pub(super) fn clear_left(&self) {
+        let mut left = std::mem::take(&mut *lock(&self.left));
+        for _ in 0..REPEATS {
+            left.retain(|path| !self.is_removed(path));
+            if left.is_empty() {
+                return;
+            }
+            std::thread::sleep(PAUSE);
         }
     }
 
@@ -466,11 +504,12 @@ impl Run<'_> {
                 Ok(placed) => {
                     placed.tell_replaced(self);
                     with.arrived(&item.source, &placed.to, true);
+                    // Before the arrival, as in `arrive`.
+                    settled.extend(placed.cleared.map(|cleared| cleared.result(&item.target)));
                     if let Some(id) = placed.effect {
                         let effect = with.arrival(&item.source, &placed.to, stamp, true);
                         settled.push((id, (!placed.lost).then_some(effect)));
                     }
-                    settled.extend(placed.cleared.map(|cleared| cleared.result(&item.target)));
                     with.control.finished_item();
                 }
                 Err(NotPlaced::Taken) => self.look_again(item),

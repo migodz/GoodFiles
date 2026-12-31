@@ -4,6 +4,7 @@ use super::store::{self, Stored};
 use super::{AGAIN, Amount, DO, End, Inner, Known, REDO, UNDO, fail};
 use crate::disk::{Disk, Facts, FileId};
 use crate::effects::{Aside, Effect, Recorder, Stamp};
+use crate::names::waited;
 use crate::room::aside;
 use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::Result;
@@ -141,7 +142,9 @@ impl Running {
         });
         row.item = match waiting {
             Some(Ok(facts)) => {
-                row.complete = true;
+                // Or the item itself, which waits there already and gets another place now.
+                let name = through.and_then(Path::file_name).unwrap_or_default();
+                row.complete = waited(&self.prefix, name).is_none();
                 Some(facts)
             }
             // Whether that is a complete copy must not be recorded wrongly.

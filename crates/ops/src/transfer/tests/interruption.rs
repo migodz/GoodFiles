@@ -192,6 +192,33 @@ fn a_transfer_can_be_cancelled_at_any_step() {
     }
 }
 
+/// Another program can have opened a copy for a moment. Nobody else would delete it.
+#[test]
+fn a_copy_that_is_given_up_is_deleted_when_that_fails_at_first() {
+    for way in [COPY, MOVE] {
+        for step in 1.. {
+            let place = Arc::new(Place::new());
+            place.put("a/x", "new");
+            fs::create_dir(place.at("b")).unwrap();
+            let disk = place.failing(step, Fault::Error(ErrorKind::PermissionDenied));
+            // The name is taken while the file is copied.
+            let there = place.clone();
+            let disk = disk.with_drives(&place.0).after_copy(move |_, _| {
+                there.put("b/x", "somebody else's");
+            });
+            let entries = vec![place.entry("a/x", "b/x")];
+            let way = way.rest(Resolution::KeepBoth);
+            let (outcome, _) = way.run(&disk, entries);
+            no_temporary_files(&place);
+            if !disk.reached() {
+                assert_eq!(codes(&outcome), []);
+                assert_eq!(place.text("b/x (2)"), "new");
+                break;
+            }
+        }
+    }
+}
+
 #[test]
 fn after_an_error_at_any_step_another_attempt_completes_the_work() {
     for case in CASES {

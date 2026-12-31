@@ -338,3 +338,18 @@ fn many_files_are_checked_by_several_threads() {
     let error = unlock(&path, &most, key.as_ref(), &cancelled).unwrap_err();
     assert_eq!(error.code, ErrorCode::Cancelled);
 }
+
+/// With one wrong password in 256, the decrypted data begins like a part that is not compressed,
+/// and up to 64 KB of nonsense follow without an error.
+#[test]
+fn no_wrong_password_is_taken_for_the_right_one() {
+    let place = Place::new();
+    let content = noise(400_000);
+    let archive = sevenz_of(&place, &[("a", Some(KEY), &content)], true);
+    for n in 0..3000 {
+        let key = secret(Some(&format!("wrong {n}")));
+        let error = unlock(&archive, &[], key.as_ref(), &control()).unwrap_err();
+        assert_eq!(error.code, ErrorCode::PasswordRequired, "wrong {n}");
+    }
+    unlock(&archive, &[], secret(Some(KEY)).as_ref(), &control()).unwrap();
+}

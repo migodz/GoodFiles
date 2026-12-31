@@ -2,6 +2,7 @@ use super::*;
 use crate::disk::faulty::{Fault, Faulty};
 use crate::disk::frail::Frail;
 use crate::testing::{Place, Real};
+use crate::transfer::{Entry, Mode, Transfer};
 use crate::work::Tools;
 use gf_contracts::ErrorInfo;
 use gf_contracts::ops::OperationKind;
@@ -886,4 +887,46 @@ fn deleting_for_good_counts_as_a_change_from_its_beginning() {
     f.tasks.cancel(task).unwrap();
     f.wait(task, OperationState::Cancelled);
     assert!(f.status(task).has_changes, "a part of it is gone");
+}
+
+/// Tasks that ended stay in the list, and there can be a hundred of them.
+#[test]
+fn a_task_that_ended_keeps_only_what_another_attempt_needs() {
+    struct Copies(PathBuf, PathBuf);
+    impl Work for Copies {
+        fn run(&mut self, tools: &Tools<'_>) -> Result<Vec<ErrorInfo>> {
+            let entry = |name: &str| Entry {
+                source: self.0.join(name),
+                target: self.1.join(name),
+                decision: None,
+            };
+            let entries = ["x", "y"].map(entry).into();
+            let outcome = Transfer::new(tools, Mode::Copy).run(entries, vec![]);
+            Ok(outcome.failures.into_iter().map(|f| f.error).collect())
+        }
+    }
+    for (missing, state, count) in [
+        (false, OperationState::Done, 0),
+        (true, OperationState::Partial, 1),
+    ] {
+        let f = Fixture::new();
+        f.place.put(&["a/x", "a/y", "b/"]);
+        let work = Copies(f.place.at("a"), f.place.at("b"));
+        if missing {
+            std::fs::remove_file(f.place.at("a/y")).unwrap();
+        }
+        let id = f.start_work(true, work);
+        f.wait(id, state);
+        // The state is shown a moment before.
+        let start = Instant::now();
+        loop {
+            let task = f.tasks.get(id).unwrap();
+            let left = task.lock().attempt.conflicts.remembers();
+            if left == count {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5), "{left}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
 }

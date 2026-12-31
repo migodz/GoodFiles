@@ -687,8 +687,10 @@ impl<'a, 't> Round<'a, 't> {
         }
         let beside = waits.with_file_name(from.file_name().unwrap_or_default());
         let now = back.or_else(|| {
-            let mut places = self.home(from).into_iter().chain([beside, to.to_owned()]);
-            places.find_map(|place| near(disk, waits, &place).ok())
+            let places = self.home(from).into_iter().chain([beside, to.to_owned()]);
+            let places: Vec<PathBuf> = places.collect();
+            let mut places = places.iter();
+            places.find_map(|place| self.show_near(index, waits, place).ok())
         });
         let Some(now) = now else {
             // The disk does not answer. The recovery finds the item, because its effect stays
@@ -710,6 +712,35 @@ impl<'a, 't> Round<'a, 't> {
             self.track_at(index, &now);
         }
         Some(now)
+    }
+
+    /// Gives an item that waits the name `to`, or the next free one when that is taken. Each is
+    /// announced, because after a crash nothing else would tell where the item came from.
+    fn show_near(&mut self, index: usize, waits: &Path, to: &Path) -> io::Result<PathBuf> {
+        let disk = self.tools.disk;
+        let name = to.file_name().unwrap_or_default();
+        let folder = disk.facts(waits)?.is_folder();
+        let others = (2..1000).map(|n| to.with_file_name(names::numbered(name, folder, n)));
+        for to in std::iter::once(to.to_owned()).chain(others) {
+            if disk.facts(&to).is_ok() {
+                continue;
+            }
+            let change = (self.moved(index, &to), Some(waits.to_owned()));
+            // Without a record it still must not stay hidden.
+            if let Ok(ids) = self.tools.recorder.announce(&[change])
+                && let Some(id) = ids.first()
+                && let Some(earlier) = self.moves[index].effect.replace(*id)
+            {
+                let before = self.list.moves[index].to.clone();
+                self.track.instead(*id, earlier, before);
+            }
+            match disk.rename(waits, &to) {
+                Ok(()) => return Ok(to),
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Err(ErrorKind::AlreadyExists.into())
     }
 
     /// Where an old path leads now. `None` when its folder waits itself, or was deleted.
@@ -1003,19 +1034,4 @@ fn outside(path: &Path, leaving: &HashMap<Vec<u16>, usize>) -> PathBuf {
         }
     }
     folder.to_owned()
-}
-
-/// Renames to `to`, or to the next free name when that is taken.
-fn near(disk: &dyn Disk, from: &Path, to: &Path) -> io::Result<PathBuf> {
-    let name = to.file_name().unwrap_or_default();
-    let folder = disk.facts(from)?.is_folder();
-    let others = (2..1000).map(|n| to.with_file_name(names::numbered(name, folder, n)));
-    for to in std::iter::once(to.to_owned()).chain(others) {
-        match disk.rename(from, &to) {
-            Ok(()) => return Ok(to),
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Err(ErrorKind::AlreadyExists.into())
 }
