@@ -20,6 +20,8 @@ struct Mirrors {
     stalls: AtomicBool,
     /// Goes on for so long after it was cancelled, like a slow disk.
     lingers: Duration,
+    /// Brings more bytes after that, which arrived just before.
+    brings: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -36,6 +38,7 @@ struct Body {
     bytes: Cursor<Vec<u8>>,
     stalls: Option<CancelToken>,
     lingers: Duration,
+    brings: usize,
 }
 
 impl Read for Body {
@@ -47,6 +50,11 @@ impl Read for Body {
                     thread::sleep(Duration::from_millis(5));
                 }
                 thread::sleep(self.lingers);
+                if self.brings > 0 {
+                    let brought = std::mem::take(&mut self.brings).min(buffer.len());
+                    buffer[..brought].fill(0);
+                    return Ok(brought);
+                }
                 Err(ErrorKind::ConnectionAborted.into())
             }
             _ => Ok(read),
@@ -70,6 +78,7 @@ impl Http for Mirrors {
                 bytes: Cursor::new(bytes),
                 stalls: self.stalls.load(Ordering::SeqCst).then(|| cancel.clone()),
                 lingers: self.lingers,
+                brings: self.brings,
             }),
         };
         let fault = *lock(&self.first);
@@ -650,6 +659,53 @@ fn does_not_wait_for_a_slow_end_of_the_download() {
     // The next one begins when the first has let go of the file.
     setup.mirrors.stalls.store(false, Ordering::SeqCst);
     assert_eq!(finish(&installer), setup.installed());
+}
+
+/// The thread can be busy with the disk while the user pauses, and even goes on.
+#[test]
+fn a_pause_does_not_flicker() {
+    let mut setup = Setup::new("flicker");
+    let mirrors = Arc::get_mut(&mut setup.mirrors).unwrap();
+    // Longer than progress is not reported.
+    mirrors.lingers = REPORT * 2;
+    mirrors.brings = 10;
+    *lock(&mirrors.breaks_after) = Some(100_000);
+    mirrors.stalls = true.into();
+    let installer = setup.installer();
+    let is_downloading = |state: &LocalModel| matches!(state, LocalModel::Downloading { .. });
+    let is_paused = |state: &LocalModel| matches!(state, LocalModel::Paused { .. });
+    let stopped = || {
+        let running = lock(&installer.running);
+        running.as_ref().is_some_and(|r| r.thread.is_finished())
+    };
+
+    installer.install().unwrap();
+    until(|| length(&setup.part()) == 100_000);
+    installer.pause();
+    lock(&setup.states).clear();
+    until(stopped);
+    let states = std::mem::take(&mut *lock(&setup.states));
+    assert!(states.iter().all(is_paused), "{states:?}");
+    // What arrived in the end is told.
+    assert_eq!(
+        installer.state(),
+        LocalModel::Paused {
+            done_bytes: 100_010.0,
+            total_bytes: setup.total(),
+        }
+    );
+
+    // The user goes on before the first thread has ended.
+    installer.install().unwrap();
+    until(|| setup.asked().len() == 2 && length(&setup.part()) == 200_010);
+    installer.pause();
+    setup.mirrors.stalls.store(false, Ordering::SeqCst);
+    *lock(&setup.mirrors.breaks_after) = None;
+    lock(&setup.states).clear();
+    installer.install().unwrap();
+    until(|| setup.asked().len() > 2);
+    let states = std::mem::take(&mut *lock(&setup.states));
+    assert!(states.iter().all(is_downloading), "{states:?}");
 }
 
 #[test]

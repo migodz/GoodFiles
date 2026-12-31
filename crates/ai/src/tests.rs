@@ -1256,6 +1256,12 @@ fn an_imported_permission_counts_only_for_its_own_service() {
     import("local", with(&json!({}), &current));
     world.set(json!({"ai.model": "cloud"}));
     refuses("without a permission");
+    // The same when the file has nothing else.
+    world.set(json!({"ai.model": "local"}));
+    click("allow");
+    world.set(json!({"ai.allowedFor": current}));
+    world.set(json!({"ai.model": "cloud"}));
+    refuses("with nothing but the service");
 
     import("cloud", with(&allow, &current));
     assert_eq!(ask(), None);

@@ -161,6 +161,43 @@ mod tests {
         assert!(divide("", 50).is_empty());
     }
 
+    /// Such as emoji, which take several tokens each.
+    #[test]
+    fn pieces_of_any_text_fit() {
+        let characters = [
+            'a', ' ', '7', '。', 'é', 'я', '合', '𠮷', '😀', '\n', '\u{301}',
+        ];
+        for one in characters {
+            for other in characters {
+                let text = format!("{one}{other}{other}").repeat(400);
+                let pieces = divide(&text, 50);
+                assert!(pieces.iter().all(|piece| tokens(piece) <= 50), "{text}");
+                assert_eq!(pieces.concat(), text);
+                // Not much smaller than they may be either.
+                assert!(pieces.len() <= tokens(&text) / 24 + 1, "{text}");
+            }
+        }
+        // Not even one fits, but the text has to end.
+        assert_eq!(divide("😀😀", 2), ["😀", "😀"]);
+    }
+
+    #[test]
+    fn chunks_of_any_text_fit() {
+        for text in ["a", "7", "😀", "合同", "12,5"] {
+            for page in [None, Some(7), Some(123_456)] {
+                let short = vec![paragraph(text, page); 500];
+                let pages = (0..500).map(|n| paragraph(text, page.map(|page| page + n)));
+                let long = [paragraph(&text.repeat(500), page)];
+                for all in [short, pages.collect(), long.into()] {
+                    for chunk in chunks(&all, 200) {
+                        let written = with_pages(&chunk);
+                        assert!(tokens(&written) <= 200, "{text} {page:?}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn chunks_keep_order_and_pages() {
         let paragraphs = [
@@ -197,5 +234,22 @@ mod tests {
         assert_eq!((text.paragraphs.len(), text.truncated), (2, true));
         text.limit(1);
         assert_eq!(text.paragraphs.len(), 1);
+    }
+
+    /// A text file without line breaks can have millions of characters.
+    #[test]
+    fn a_paragraph_that_is_too_long_is_cut() {
+        for (long, kept) in [("7".repeat(9_000), 297), ("合".repeat(9_000), 99)] {
+            let mut text = Text {
+                paragraphs: vec![paragraph(&long, None), paragraph("b", None)],
+                pages: 0,
+                truncated: false,
+            };
+            text.limit(100);
+            assert_eq!(text.paragraphs.len(), 1);
+            assert!(text.truncated);
+            let left = text.paragraphs[0].text.chars().count();
+            assert!((kept..kept + 3).contains(&left), "{left}");
+        }
     }
 }

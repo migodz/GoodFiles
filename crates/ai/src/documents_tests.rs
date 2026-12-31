@@ -409,6 +409,35 @@ fn a_table_whose_answers_are_too_long_stays_one() {
     }
 }
 
+/// Such as an export of a bank. Each row has 58 digits and marks.
+#[test]
+fn a_long_table_of_numbers_is_read_within_a_limit() {
+    let mut world = World::new(|asked| {
+        let rows = rows_in(asked);
+        let continues = rows[0][0] != "00000";
+        json!({"tables": [{"page": null, "continues": continues, "rows": rows}]})
+    });
+    // Like the local model, which answers one question at a time.
+    world.model.room = 6_000;
+    let row = |n: usize| format!("{n:05}|2026-12-30|6222021234567890|-0001234.56|0000098765.43");
+    let count = |rows: usize| {
+        let lines: Vec<_> = (0..rows).map(row).collect();
+        let lines: Vec<_> = lines.iter().map(|line| (&**line, None)).collect();
+        let item = world.document("a.txt", &lines);
+        world.model.asked.lock().unwrap().clear();
+        let (result, updates) = world.run(&[CONTENTS], |job| tables(job, &item));
+        let asked = world.model.asked.lock().unwrap().len();
+        (result.unwrap(), found_tables(&updates)[0].rows.len(), asked)
+    };
+    // As many rows as when three digits counted as one token, with one more for each row.
+    let before = 60_000 / (row(0).len() / 3 + 1);
+    let (truncated, rows, _) = count(before);
+    assert_eq!((truncated, rows), (false, before));
+    let (truncated, rows, asked) = count(before * 3);
+    assert!(truncated && rows < before * 11 / 10, "{rows}");
+    assert!(asked <= 100, "{asked}");
+}
+
 /// Such as a column for remarks. Which part of the table has one depends on where the answers
 /// were too long.
 #[test]
