@@ -125,13 +125,15 @@ function breakRows(
       const own = (width - gap * (end - start - 1)) / sum;
       const off = own / height - 1;
       const short = open && end === count && off > 0;
-      const total = (cost[start] ?? 0) + (short ? 0 : off * off);
+      const low = own < height / 2 && start < end - 1;
+      // Much too low only where a picture that stands alone would be much too high.
+      const total = (cost[start] ?? 0) + (short ? 0 : off * off) + (low ? 1 : 0);
       if (total < (cost[end] ?? 0)) {
         cost[end] = total;
         from[end] = start;
       }
       // More of them only make it lower. Two are always compared with one that stands alone.
-      if (own < height / 2 && start < end - 1) break;
+      if (low) break;
     }
   }
   const ends: number[] = [];
@@ -243,8 +245,11 @@ function inRows(ratios: Float64Array, open: boolean, width: number, height: numb
     let left = 0;
     for (let i = start; i < end; i++) {
       const right = left + (ratios[i] ?? USUAL) * own;
-      const { x, width } = across(left, right);
-      boxes.set([x, y, width, line], i * 4);
+      const x = Math.round(left);
+      boxes[i * 4] = x;
+      boxes[i * 4 + 1] = y;
+      boxes[i * 4 + 2] = Math.round(right) - x;
+      boxes[i * 4 + 3] = line;
       left = right + ROW_GAP;
     }
     highest = Math.max(highest, line);

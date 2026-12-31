@@ -15,40 +15,43 @@ const ALL = 5000;
 
 /** Entries that are compared with what is known in one go. The others follow in the next task. */
 const READ_AT_ONCE = 500;
-/** While one jump follows another, nothing is asked for. */
+/** While more than `AHEAD` rows pass in this time, nothing is asked for. */
 const CALM_MS = 100;
 
 /**
  * Ratios of a folder that was seen lately, for the way back to the same position. By name as long
- * as it is small, and then also right when files were added. All names of a large one take too
- * long: there they belong to the entry numbers, if these names still do.
+ * as it is small, and then also right when files were added. To look for all names of a large one
+ * takes too long.
  */
 interface Visit {
   names: Map<string, number>;
-  large: { ratios: Float32Array; names: readonly (readonly [id: number, name: string])[] } | null;
+  spans: Map<number, Span>;
 }
 const FOLDERS_KEPT = 8;
-const NAMES_COMPARED = 64;
 const visits = new Map<string, Visit>();
 
+/**
+ * Ratios of `SPAN` entry numbers in a row. They still belong to the same files when the first and
+ * the last name do: a file that comes or goes changes the numbers of all that follow.
+ */
+interface Span {
+  ends: readonly [string | undefined, string | undefined];
+  ratios: Float32Array;
+}
+const SPAN = 100;
+
+const endsOf = (listing: Listing, span: number): Span["ends"] => [
+  listing.entry(span * SPAN)?.name,
+  listing.entry(span * SPAN + SPAN - 1)?.name,
+];
+
 function visitOf(path: string): Visit {
-  const visit = visits.get(path) ?? { names: new Map(), large: null };
+  const visit = visits.get(path) ?? { names: new Map(), spans: new Map() };
   visits.delete(path);
   visits.set(path, visit);
   const [oldest] = visits.keys();
   if (visits.size > FOLDERS_KEPT && oldest !== undefined) visits.delete(oldest);
   return visit;
-}
-
-/** From all parts of the folder, so that a file that is added or removed changes some of them. */
-function someNames(listing: Listing): [number, string][] {
-  const step = Math.max(listing.rows / NAMES_COMPARED, 1);
-  const names: [number, string][] = [];
-  for (let row = 0; row < listing.rows; row += step) {
-    const entry = listing.entryAt(Math.floor(row));
-    if (entry) names.push([entry.id, entry.name]);
-  }
-  return names;
 }
 
 interface Known {
@@ -104,6 +107,8 @@ export class Visuals {
   readonly #waiting = new Set<number>();
   /** For the next visit, and from the one before. */
   readonly #visit: Visit;
+  /** From the visit before, and not in use yet. */
+  readonly #spans: Map<number, Span>;
   #recalls: boolean;
   /** Too large for names. Stays so while it is filtered. */
   #large = false;
@@ -118,15 +123,18 @@ export class Visuals {
   /** `version` of the folder for which everything is known. */
   #complete = -1;
   #closed = true;
-  /** When the visible rows were last far from those before. */
+  /** When many rows passed at once for the last time. */
   #jumped = Number.NEGATIVE_INFINITY;
+  /** Passing rows are counted from this one, since then. */
+  #start = { row: 0, time: Number.NEGATIVE_INFINITY };
   /** Goes on asking. */
   #later: ReturnType<typeof setTimeout> | undefined;
 
   constructor(options: VisualsOptions) {
     this.#options = options;
     this.#visit = visitOf(options.path);
-    this.#recalls = this.#visit.names.size > 0 || this.#visit.large !== null;
+    this.#spans = new Map(this.#visit.spans);
+    this.#recalls = this.#spans.size > 0;
   }
 
   open(): void {
@@ -164,44 +172,57 @@ export class Visuals {
     if (!this.#recalls) return;
     const { listing } = this.#options;
     this.#recalls = !listing.complete;
-    const { names, large } = this.#visit;
     this.#large ||= listing.rows > ALL;
-    if (this.#large) {
-      if (!large?.names.every(([id, name]) => listing.entry(id)?.name === name)) return;
-      this.#ratios = large.ratios.slice();
-      this.#recalls = false;
-      for (const [id, { info }] of this.#known) {
-        if (!this.#withheld.has(id)) this.#setRatio(id, ratio(info));
-      }
-    } else if (names.size > 0) {
-      for (const id of listing.find(new Set(names.keys()))) {
-        const known = names.get(listing.entry(id)?.name ?? "");
-        if (known !== undefined) this.#setRatio(id, known);
-      }
+    const { names } = this.#visit;
+    if (this.#large || !listing.complete) this.#recallSpans();
+    if (this.#large || names.size === 0) return;
+    for (const id of listing.find(new Set(names.keys()))) {
+      this.#recallRatio(id, names.get(listing.entry(id)?.name ?? "") ?? 0);
     }
+  }
+
+  #recallSpans(): void {
+    for (const [span, before] of this.#spans) {
+      const now = endsOf(this.#options.listing, span);
+      if (now[0] !== before.ends[0] || now[1] !== before.ends[1]) continue;
+      this.#spans.delete(span);
+      before.ratios.forEach((known, i) => {
+        this.#recallRatio(span * SPAN + i, known);
+      });
+      if (this.#visit.spans.get(span) !== before) this.#remember(span);
+    }
+  }
+
+  #remember(span: number): void {
+    const ratios = this.#ratios.slice(span * SPAN, (span + 1) * SPAN);
+    this.#visit.spans.set(span, { ends: endsOf(this.#options.listing, span), ratios });
+  }
+
+  /** What has been found out in this visit counts more. */
+  #recallRatio(id: number, known: number): void {
+    if (known && (!this.#known.has(id) || this.#withheld.has(id))) this.#setRatio(id, known);
   }
 
   /** From now on `ratioOf` tells what has arrived for these rows, or for all. */
   use(rows?: readonly number[]): void {
     const { listing } = this.#options;
-    const visit = this.#visit;
+    const { names } = this.#visit;
     this.#large ||= listing.rows > ALL;
+    if (this.#large) names.clear();
+    const changed = new Set<number>();
     const ids = rows ? rows.map((row) => listing.idAt(row)) : [...this.#withheld];
     for (const id of ids) {
       const info = id !== null && this.#withheld.delete(id) && this.#known.get(id)?.info;
       if (!info || id === null) continue;
       const known = ratio(info);
       this.#setRatio(id, known);
+      changed.add(Math.floor(id / SPAN));
       const name = !this.#large && listing.entry(id)?.name;
       if (!name) continue;
-      if (known) visit.names.set(name, known);
-      else visit.names.delete(name);
+      if (known) names.set(name, known);
+      else names.delete(name);
     }
-    if (!this.#large) visit.large = null;
-    else if (listing.complete && visit.large?.ratios !== this.#ratios) {
-      visit.names.clear();
-      visit.large = { ratios: this.#ratios, names: someNames(listing) };
-    }
+    for (const span of changed) this.#remember(span);
   }
 
   /** An answer has come for every file in these rows, or there was none to wait for. */
@@ -231,12 +252,15 @@ export class Visuals {
 
   /** The rows that are visible now. `folders` rows at the beginning are folders. */
   want(from: number, to: number, version: number, folders: number): void {
-    if (from >= this.#to + AHEAD || to <= this.#from - AHEAD) {
-      const now = performance.now();
+    const now = performance.now();
+    if (Math.abs(from - this.#start.row) >= AHEAD) {
       const calm = now - this.#jumped >= CALM_MS;
       this.#jumped = now;
+      this.#start = { row: from, time: now };
       clearTimeout(this.#later);
       this.#later = calm ? undefined : this.#after(CALM_MS);
+    } else if (now - this.#start.time >= CALM_MS) {
+      this.#start = { row: from, time: now };
     }
     this.#from = from;
     this.#to = to;
@@ -330,8 +354,10 @@ export class Visuals {
         break;
       }
     }
+    // What is out of sight waits until there is enough for a request.
+    const isSeen = (row: number) => row >= this.#from && row < this.#to;
+    if (this.#later !== undefined && batch.size < BATCH && ![...batch].some(isSeen)) return;
     if (batch.size === 0) {
-      if (this.#later !== undefined) return;
       if (this.#asked.size === 0 && this.#readsAll) this.#complete = this.#version;
       return;
     }
@@ -395,6 +421,8 @@ export class Visuals {
     entries.forEach((entry, i) => {
       const { id, modifiedMs, size } = entry;
       const info = found[i] ?? NONE;
+      // The request was given up, and another one has been answered since.
+      if ((this.#known.get(id)?.checked ?? version) > version) return;
       this.#known.set(id, { info, modifiedMs, size, online: isOnline(entry), checked: version });
       this.#withheld.add(id);
     });
