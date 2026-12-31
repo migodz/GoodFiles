@@ -29,6 +29,8 @@ const UNSUPPORTED_VERSION: i32 = -32022;
 /// Longest message in bytes. Leaves room for what `wire` adds.
 const LONGEST: usize = wire::LONGEST - 64 * 1024;
 const MOST_CALLS: usize = 32;
+#[cfg(test)]
+const MOST_SUBSCRIPTIONS: usize = 32;
 /// Messages in a batch.
 const LARGEST_BATCH: usize = 100;
 /// Some applications give up after a minute without progress.

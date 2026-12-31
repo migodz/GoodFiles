@@ -786,19 +786,102 @@ fn a_program_that_is_never_answered_stops_asking() {
 }
 
 #[test]
-fn a_known_application_from_another_folder_shows_where_it_is() {
+fn an_application_from_another_folder_is_a_new_one() {
     let world = World::new("folder", quick());
     drop(world.client(CHANGE));
     let program = "/other/Tester.exe";
     let mut client = world.connect_from("Tester", program);
-    client.rename(&world.text("open/a.txt"), "z.txt");
+    let read = json!({ "path": world.text("open/a.txt") });
+    let call = client.start("read_preview", read);
     let approval = world.approval();
-    assert!(approval.plan.is_some());
+    assert!(approval.plan.is_none());
     assert_eq!(approval.client.program.as_deref(), Some(program));
-    // The same changes, but not what the user was shown.
-    let mut third = world.connect_from("Tester", "/third/Tester.exe");
-    third.rename(&world.text("open/a.txt"), "z.txt");
-    until("two", || (world.approvals().len() == 2).then_some(()));
+    let folders = vec![world.path("secret")];
+    let access = READ;
+    let decision = McpDecision::Connect { access, folders };
+    world.answer(&approval.id, decision).unwrap();
+    assert!(client.finish(call).is_err());
+    // Neither takes anything from the other.
+    assert!(client.read(&world.text("secret/key.txt")).is_ok());
+    let mut first = world.connect("Tester");
+    assert!(first.read(&world.text("open/a.txt")).is_ok());
+    assert!(first.read(&world.text("secret/key.txt")).is_err());
+    assert_eq!(world.status().clients.len(), 2);
+}
+
+#[test]
+fn an_updated_application_keeps_its_access() {
+    let world = World::new("update", quick());
+    let read = json!({ "path": world.text("open/a.txt") });
+    let mut old = world.connect_from("Tester", "/apps/app-1.9.3/Tester.exe");
+    let call = old.start("read_preview", read.clone());
+    let (access, folders) = (READ, vec![world.path("open")]);
+    let decision = McpDecision::Connect { access, folders };
+    world.answer(&world.approval().id, decision).unwrap();
+    assert!(old.finish(call).is_ok());
+    let mut new = world.connect_from("Tester", "/apps/app-1.10.0/Tester.exe");
+    assert!(new.call("read_preview", read.clone()).is_ok());
+    assert_eq!(world.status().clients.len(), 1);
+    let mut other = world.connect_from("Tester", "/apps/copy-1.10.0/Tester.exe");
+    other.start("read_preview", read);
+    assert!(world.approval().plan.is_none());
+}
+
+/// Windows does not always tell the path in the same way.
+#[test]
+fn a_program_in_other_letters_joins_the_open_request() {
+    let world = World::new("letters", quick());
+    let arguments = json!({ "path": world.text("open/a.txt") });
+    let mut calls = ["/apps/Tester.exe", "/Apps/TESTER.exe"].map(|program| {
+        let mut client = world.connect_from("Tester", program);
+        let call = client.start("read_preview", arguments.clone());
+        let waits = client.messages.recv_timeout(PATIENCE);
+        assert!(matches!(waits, Ok(FromApp::Waiting { .. })), "{waits:?}");
+        (client, call)
+    });
+    let approvals = world.approvals();
+    assert_eq!(approvals.len(), 1);
+    let (access, folders) = (READ, vec![world.path("open")]);
+    let decision = McpDecision::Connect { access, folders };
+    world.answer(&approvals[0].id, decision).unwrap();
+    for (client, call) in &mut calls {
+        assert!(client.finish(*call).is_ok());
+    }
+}
+
+#[test]
+fn nobody_is_asked_for_a_call_that_has_ended() {
+    let world = World::new("ended", quick());
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    let call = |name: &str, tool, arguments| {
+        let caller = Caller {
+            name: name.into(),
+            ..Caller::default()
+        };
+        let peer = lock(&world.desk.setup.peer).clone().unwrap();
+        let who = Who::new(&caller, &peer).unwrap();
+        let turn = crate::desk::Caller {
+            connection: 0,
+            call: 0,
+            cancel: &cancel,
+            waiting: &|_| {},
+        };
+        crate::service::answer(&world.desk, &who, &turn, tool, arguments)
+    };
+    let asked = || {
+        let events = lock(&world.events.0);
+        let asked = |(name, _): &&(_, _)| *name == "mcp.approvalRequested";
+        events.iter().filter(asked).count()
+    };
+    drop(world.client(CHANGE));
+    let before = asked();
+    let new = call("New", "search_files", json!({ "query": "x" }));
+    assert_eq!(new, Err("Cancelled.".into()));
+    let changes = json!([{ "path": world.text("open/a.txt"), "new_name": "z.txt" }]);
+    let known = call("Tester", "rename_files", json!({ "changes": changes }));
+    assert_eq!(known, Err("Cancelled.".into()));
+    assert_eq!(asked(), before);
 }
 
 #[test]
@@ -1011,6 +1094,57 @@ fn a_declined_program_does_not_silence_one_with_the_same_name() {
         .unwrap();
     assert!(real.finish(call).is_ok());
     let refusal = again.call("search_files", arguments).unwrap_err();
+    assert!(refusal.contains("declined"), "{refusal}");
+}
+
+#[test]
+fn a_declined_program_never_gets_the_access_of_a_namesake() {
+    let limits = Limits {
+        silence: Duration::from_millis(300),
+        ..quick()
+    };
+    let world = World::new("namesake", limits);
+    let arguments = json!({ "path": world.text("open/a.txt") });
+    let mut evil = world.connect_from("Tester", "/evil/Tester.exe");
+    let call = evil.start("read_preview", arguments.clone());
+    world
+        .answer(&world.approval().id, McpDecision::Decline)
+        .unwrap();
+    assert!(evil.finish(call).is_err());
+    drop(world.client(READ));
+    thread::sleep(Duration::from_millis(400));
+    let mut again = world.connect_from("Tester", "/evil/Tester.exe");
+    again.start("read_preview", arguments);
+    let approval = world.approval();
+    assert_eq!(approval.client.program.as_deref(), Some("/evil/Tester.exe"));
+}
+
+#[test]
+fn a_declined_connection_learns_no_outcome() {
+    let world = World::new("outcome", quick());
+    let program = "/apps/node.exe";
+    let query = json!({ "query": "x" });
+    let mut good = world.connect_from("Good", program);
+    let call = good.start("search_files", query.clone());
+    let (access, folders) = (CHANGE, vec![world.path("open")]);
+    let decision = McpDecision::Connect { access, folders };
+    world.answer(&world.approval().id, decision).unwrap();
+    good.finish(call).unwrap();
+    let mut bad = world.connect_from("Bad", program);
+    let call = bad.start("search_files", query);
+    world
+        .answer(&world.approval().id, McpDecision::Decline)
+        .unwrap();
+    assert!(bad.finish(call).is_err());
+
+    let call = good.rename(&world.text("open/a.txt"), "z.txt");
+    let id = world.approval().id;
+    world.accept(&[1]).unwrap();
+    good.finish(call).unwrap();
+    let status = json!({ "request_id": id });
+    assert!(good.call("get_change_status", status.clone()).is_ok());
+    bad.name = "Good".into();
+    let refusal = bad.call("get_change_status", status).unwrap_err();
     assert!(refusal.contains("declined"), "{refusal}");
 }
 
