@@ -736,6 +736,8 @@ impl Desk {
             }
             news.push(News::Closed(id.into(), McpClosing::Answered));
             news.push(News::Status);
+            // It may have ended while the user was asked.
+            state.forget_ended(news);
             Ok(())
         })
     }
@@ -937,6 +939,11 @@ impl Desk {
     }
 
     /// A new connection is to be closed when it stays silent.
+    /// A connection has ended.
+    pub fn disconnected(&self) {
+        self.change(State::forget_ended);
+    }
+
     pub fn connected(&self) {
         let _state = self.state();
         self.changed.notify_all();
@@ -1110,11 +1117,22 @@ impl State {
         Admitted::Ask(id)
     }
 
+    /// What was given to a program without a path ends with its last connection.
+    fn forget_ended(&mut self, news: &mut Vec<News>) {
+        let service = self.service.as_ref();
+        let is_there = |id: &str| service.is_some_and(|service| service.has_process_of(id));
+        let ended = self.clients.forget_ended(is_there);
+        if !ended.is_empty() {
+            self.withdraw(|who| ended.iter().any(|id| id == who), news);
+            news.push(News::Status);
+        }
+    }
+
     /// Whether the user said no to this program or on this connection.
     fn is_declined(&mut self, who: &Who, connection: u64) -> bool {
         self.strikes.retain(|strike| strike.until > Instant::now());
         let mut strikes = self.strikes.iter();
-        let declined = strikes.any(|strike| strike.declined && strike.who == who.id);
+        let declined = strikes.any(|strike| strike.declined && who.is_refused_with(&strike.who));
         let service = self.service.as_ref();
         declined || service.is_some_and(|service| service.is_declined(connection))
     }
@@ -1125,7 +1143,7 @@ impl State {
             let strikes = self.strikes.iter();
             strikes.filter(|strike| is_same_program(&strike.program, &who.program))
         };
-        let own = || of_program().filter(|strike| strike.who == who.id);
+        let own = || of_program().filter(|strike| who.is_refused_with(&strike.who));
         if own().map(|strike| strike.weight).sum::<u32>() >= TOO_MUCH {
             return Some(TIRED);
         }

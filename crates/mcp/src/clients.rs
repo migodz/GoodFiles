@@ -73,6 +73,14 @@ fn without_version(folder: &str) -> String {
 }
 
 impl Who {
+    /// The programs without a path that ask under one name are one for a refusal: another start
+    /// is another process, which could ask again at once.
+    pub fn is_refused_with(&self, id: &str) -> bool {
+        let name = |id: &str| Some(id.split_once('|')?.1.to_owned());
+        let nameless = |id: &str| id.starts_with('#');
+        self.id == id || nameless(&self.id) && nameless(id) && name(&self.id) == name(id)
+    }
+
     /// `None` when neither the application nor Windows gives a name.
     pub fn new(caller: &Caller, peer: &Peer) -> Option<Self> {
         let program = match &peer.program {
@@ -255,6 +263,17 @@ impl Clients {
             // Only times are lost.
             let _ = self.save();
         }
+    }
+
+    /// Forgets programs without a path that have ended, and returns them. Their processes'
+    /// numbers belong to others later.
+    pub fn forget_ended(&mut self, is_there: impl Fn(&str) -> bool) -> Vec<String> {
+        let Some(clients) = &mut self.all else {
+            return vec![];
+        };
+        let has_ended = |client: &mut McpClient| client.program.is_none() && !is_there(&client.id);
+        let ended = clients.extract_if(.., has_ended);
+        ended.map(|client| client.id).collect()
     }
 
     fn save(&mut self) -> Result<()> {

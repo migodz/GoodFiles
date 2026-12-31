@@ -51,7 +51,9 @@ type Links = Arc<Mutex<HashMap<u64, Link>>>;
 
 struct Link {
     closer: Closer,
+    process: u32,
     program: Option<PathBuf>,
+    ended: bool,
     since: Instant,
     greeted: bool,
     declined: bool,
@@ -105,6 +107,14 @@ impl Service {
                 link.closer.close();
             }
         }
+    }
+
+    /// For an application that is known by its process, see [`Who::new`].
+    pub fn has_process_of(&self, client: &str) -> bool {
+        let is_of = |link: &Link| client.starts_with(&format!("#{}|", link.process));
+        lock(&self.links)
+            .values()
+            .any(|link| !link.ended && is_of(link))
     }
 
     pub fn decline(&self, connections: impl Iterator<Item = u64>) {
@@ -178,7 +188,9 @@ fn open(desk: &Arc<Desk>, connection: Connection, links: &Links) -> io::Result<(
         }
         let link = Link {
             closer,
+            process: peer.process,
             program,
+            ended: false,
             since: Instant::now(),
             greeted: false,
             declined: false,
@@ -205,9 +217,10 @@ fn open(desk: &Arc<Desk>, connection: Connection, links: &Links) -> io::Result<(
         for cancel in lock(&line.calls).values() {
             cancel.cancel();
         }
-        line.place.close();
+        line.place.end();
         // Calls that still have to end do not need it, and it would keep the address.
         *lock(&line.writer) = None;
+        line.desk.disconnected();
     })?;
     Ok(())
 }
@@ -220,6 +233,13 @@ struct Taken {
 }
 
 impl Taken {
+    fn end(&self) {
+        self.close();
+        if let Some(link) = lock(&self.links).get_mut(&self.id) {
+            link.ended = true;
+        }
+    }
+
     fn close(&self) {
         if let Some(link) = lock(&self.links).get(&self.id) {
             link.closer.close();
