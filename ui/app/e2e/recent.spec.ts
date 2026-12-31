@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
-import { sentTo } from "./host";
+import { hostSays, sentTo } from "./host";
 
 const start = async (page: Page, query: Record<string, string> = {}) => {
   const all = { page: "recent", lang: "zh-CN", theme: "light", now: "2026-12-30T11:00", ...query };
@@ -126,9 +126,12 @@ test("Delete removes only the records, and they can be brought back", async ({ p
   await expect(heading(page, "今天")).toContainText("1");
   await expect(page.getByText("41 个项目")).toHaveCount(0);
   await expect(page.getByText("40 个项目，过去 30 天")).toBeVisible();
-  await page.getByRole("button", { name: "撤销" }).last().click();
+  // Both are one notice, and come back together.
+  await expect(page.getByText("已从列表中移除 2 个项目")).toBeVisible();
+  await page.getByRole("button", { name: "撤销" }).click();
   await expect(row(page, "会议纪要")).toContainText("09:12");
-  await expect(page.getByText("已将 1 个项目恢复到列表")).toBeAttached();
+  await expect(row(page, "微信图片")).toContainText("09:47");
+  await expect(page.getByText("已将 2 个项目恢复到列表")).toBeAttached();
   await expect(grid(page)).toBeFocused();
   const sent = await page.evaluate(() =>
     (globalThis as unknown as { sentToHost: { method: string }[] }).sentToHost
@@ -266,4 +269,306 @@ test("the first file opens with keys alone", async ({ page }) => {
   await expect
     .poll(() => sentTo(page, "shell.open"))
     .toEqual([{ items: [{ kind: "path", path: PLAN }], app: null }]);
+});
+
+const button = (page: Page, name: string) =>
+  page.getByRole("main").getByRole("button", { name, exact: true });
+const filterBy = async (page: Page, ...names: string[]) => {
+  await button(page, "筛选").click();
+  const panel = page.getByRole("dialog", { name: "筛选" });
+  for (const name of names) await panel.getByText(name, { exact: true }).click();
+  await panel.getByRole("button", { name: "完成" }).click();
+  await expect(panel).toHaveCount(0);
+};
+/** How often the list was read. Others ask for recent items too. */
+const reads = async (page: Page) =>
+  (await sentTo(page, "library.recent")).filter(({ folders }) => folders === false).length;
+const spoken = (page: Page, text: string) =>
+  expect(page.getByRole("status").filter({ hasText: text })).toBeAttached();
+
+for (const { width, height } of [
+  { width: 1440, height: 900 },
+  { width: 1920, height: 1080 },
+]) {
+  test(`conditions go with a press anywhere on them, ${width} × ${height}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await start(page);
+    await filterBy(page, "过去 7 天");
+    await expect(card(page, "").first().locator("img").first()).toBeAttached();
+    const condition = button(page, "过去 7 天");
+    const { width: w = 0, height: h = 0 } = (await condition.boundingBox()) ?? {};
+    await condition.click({ position: { x: w / 2, y: h - 3 } });
+    await expect(condition).toHaveCount(0);
+    await expect(selected(page)).toHaveCount(0);
+  });
+}
+
+test("the time of use is never cut", async ({ page }) => {
+  for (const lang of ["zh-CN", "en"]) {
+    for (const now of ["2026-12-30T11:00", "2027-01-10T11:00"]) {
+      await page.goto(`/?${new URLSearchParams({ page: "recent", lang, now })}`);
+      await page.getByRole("grid").getByRole("row").nth(3).waitFor();
+      await page.evaluate(() => document.fonts.ready);
+      expect(
+        await page
+          .getByRole("grid")
+          .locator("[role='gridcell'][class*=time]")
+          .evaluateAll((cells) => cells.filter((e) => e.scrollWidth > e.clientWidth).length),
+      ).toBe(0);
+      // The same column with every month and the longest numbers.
+      const wide = await page.evaluate(
+        ([language, isPast]) => {
+          const cell = document.querySelector<HTMLElement>("[role='gridcell'][class*=time]");
+          if (!cell) throw new Error("no rows");
+          return Array.from({ length: 12 }, (_, month) => {
+            const date = new Date(2026, month, 28, 22, 48);
+            const zh = language === "zh-CN";
+            const day = zh
+              ? `${month + 1} 月 28 日`
+              : date.toLocaleDateString("en", { month: "short", day: "numeric" });
+            const past = zh ? `2026 年 ${day}` : `${day}, 2026`;
+            cell.textContent = isPast ? past : zh ? `${day} 22:48` : `${day}, 10:48 PM`;
+            return cell.scrollWidth > cell.clientWidth ? cell.textContent : "";
+          }).filter(Boolean);
+        },
+        [lang, now.startsWith("2027")] as const,
+      );
+      expect(wide).toEqual([]);
+    }
+  }
+});
+
+test("the headings of the columns have the same size", async ({ page }) => {
+  await start(page);
+  const sizes = await grid(page)
+    .getByRole("columnheader")
+    .evaluateAll((all) => all.map((each) => getComputedStyle(each).fontSize));
+  expect(sizes).toEqual(["12px", "12px", "12px"]);
+});
+
+for (const { width, height } of [
+  { width: 1440, height: 900 },
+  { width: 1280, height: 720 },
+  { width: 800, height: 560 },
+]) {
+  test(`the list appears where its outlines were, ${width} × ${height}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await start(page, { state: "library-slow" });
+    const outline = page.locator("main [aria-hidden='true'][class*=outline]");
+    await expect(outline).toBeVisible();
+    const left = (item: Locator) =>
+      item.evaluateAll((all) =>
+        all.map((each) => {
+          const { x, y, width: w, height: h } = each.getBoundingClientRect();
+          return [x, y, w, h].map(Math.round);
+        }),
+      );
+    const parts = (area: Locator) =>
+      Promise.all([
+        left(area.locator("[class*=folder]:not([class*=folders]):not([role=row])")),
+        left(area.locator("[class*=columns]")),
+        left(area.locator("[class*=heading]").first()),
+        left(area.locator("[class*=row]:not([class*=rows])").first()),
+        left(area.locator("[class*=row] > [class*=location]").first()),
+        left(area.locator("[class*=row] > [class*=time]").first()),
+      ]);
+    const before = await parts(outline);
+    expect(before.map((each) => each.length)).toEqual([4, 1, 1, 1, 1, 1]);
+    await expect(row(page, "项目计划书")).toBeVisible();
+    const after = await parts(grid(page));
+    expect(after).toEqual(before);
+  });
+}
+
+test("a condition that is taken away does not take the keyboard with it", async ({ page }) => {
+  await start(page);
+  await filterBy(page, "文档", "图片");
+  await button(page, "文档").focus();
+  await press(page, "Enter");
+  await expect(button(page, "图片")).toBeFocused();
+  await spoken(page, "筛选后显示 27 个项目");
+  await press(page, "Enter");
+  await expect(grid(page)).toBeFocused();
+  await spoken(page, "筛选已清除");
+  await press(page, "End");
+  await isSelected(row(page, "山谷 25.jpg"));
+
+  await filterBy(page, "图片");
+  await button(page, "图片").click();
+  await expect(grid(page)).toBeFocused();
+});
+
+test("the filter is used with the arrow keys, and Tab goes from part to part", async ({ page }) => {
+  await start(page);
+  await button(page, "筛选").focus();
+  await press(page, "Enter");
+  const panel = page.getByRole("dialog", { name: "筛选" });
+  const box = (name: string) => panel.getByRole("checkbox", { name });
+  await expect(box("文件夹")).toBeFocused();
+  await press(page, "ArrowDown", "ArrowDown");
+  await expect(box("图片")).toBeFocused();
+  await press(page, "Enter");
+  await expect(box("图片")).toBeChecked();
+  await press(page, "Space");
+  await expect(box("图片")).not.toBeChecked();
+  await press(page, "Tab");
+  await expect(panel.getByRole("button", { name: "今天" })).toBeFocused();
+  await press(page, "ArrowRight", "Space");
+  await expect(panel.getByRole("button", { name: "过去 7 天" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await press(page, "Shift+Tab");
+  await expect(box("图片")).toBeFocused();
+  await press(page, "Tab", "Tab", "ArrowRight");
+  await expect(panel.getByRole("button", { name: "完成" })).toBeFocused();
+  await press(page, "Tab");
+  await expect(box("图片")).toBeFocused();
+});
+
+test("every row says which one of all it is", async ({ page }) => {
+  await start(page, { rows: "5000" });
+  await expect(grid(page)).toHaveAttribute("aria-rowcount", "5008");
+  const numbers = () =>
+    grid(page)
+      .getByRole("row")
+      .evaluateAll((rows) =>
+        rows.map((each) => Number(each.ariaRowIndex)).toSorted((a, b) => a - b),
+      );
+  const first = await numbers();
+  expect(first.slice(0, 5)).toEqual([1, 2, 3, 4, 5]);
+  await press(page, "End");
+  await expect(row(page, "连拍 05000")).toHaveAttribute("aria-rowindex", "5008");
+  expect((await numbers()).every((each) => each > 0)).toBe(true);
+});
+
+test("the row that the keyboard is at stays when it is scrolled away", async ({ page }) => {
+  await start(page, { rows: "5000" });
+  await press(page, "End");
+  await expect(row(page, "连拍 05000")).toBeInViewport();
+  await scroller(page).evaluate((view) => view.scrollTo(0, 0));
+  await expect(row(page, "连拍 00001")).toBeVisible();
+  const at = await grid(page).getAttribute("aria-activedescendant");
+  await expect(page.locator(`[id=${JSON.stringify(at)}]`)).toHaveCount(1);
+  await expect(row(page, "连拍 05000")).toHaveCount(1);
+});
+
+test("a message in place of the list can be answered with keys at once", async ({ page }) => {
+  await start(page, { state: "recent-fails" });
+  await expect(button(page, "重试")).toBeFocused();
+  await press(page, "Enter");
+  await expect(row(page, "项目计划书")).toBeVisible();
+  await expect(grid(page)).toBeFocused();
+
+  await start(page, { state: "recent-off" });
+  await expect(button(page, "记录设置")).toBeFocused();
+
+  await start(page, { state: "nothing-yet" });
+  await expect(page.getByText("没有最近使用的文件")).toBeVisible();
+  await expect(page.locator("main [data-page-focus]")).toBeFocused();
+});
+
+test("messages stand at the same height, whatever is above them", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const tops: number[] = [];
+  for (const [state, text] of [
+    ["recent-off", "未记录最近使用的文件"],
+    ["nothing-yet", "没有最近使用的文件"],
+    ["recent-fails", "无法读取最近使用的文件"],
+  ] as const) {
+    await start(page, { state });
+    const heading = page.getByRole("heading", { level: 2, name: text });
+    await expect(heading).toBeVisible();
+    await page.waitForTimeout(400);
+    const box = await heading.locator("..").boundingBox();
+    const icon = await heading.locator("..").locator("span").first().boundingBox();
+    if (!box || !icon) throw new Error("not on screen");
+    tops.push(icon.y);
+  }
+  // 344 for one with a line of text and buttons, and lower by half of what is missing.
+  for (const top of tops) expect(Math.abs(top - 344)).toBeLessThanOrEqual(32);
+});
+
+test("F5 reads the list again, and Ctrl+Shift+Enter opens folders in tabs", async ({ page }) => {
+  await start(page);
+  await expect(row(page, "项目计划书")).toBeVisible();
+  const before = await reads(page);
+  await press(page, "F5");
+  await expect.poll(() => reads(page)).toBe(before + 1);
+  await card(page, "参考资料").click();
+  await press(page, "Control+Shift+Enter");
+  await expect(page.getByRole("tab")).toHaveText(["最近使用", "参考资料"]);
+  await card(page, "样片").click();
+  await card(page, "下载").click({ modifiers: ["Control"] });
+  await press(page, "Control+Shift+Enter");
+  await expect(page.getByRole("tab")).toHaveText(["最近使用", "样片", "下载", "参考资料"]);
+  await expect(page.getByRole("tab", { name: "最近使用" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+});
+
+test("a line shows where rows go below what stays at the top", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await start(page);
+  await expect(row(page, "项目计划书")).toBeVisible();
+  const lines = page.locator("main [data-covers]");
+  await expect(lines).toHaveCount(0);
+  await scroller(page).evaluate((view) => view.scrollTo(0, 150));
+  await expect(lines).toHaveCount(1);
+  await expect(lines).toContainText("清除列表");
+  await scroller(page).evaluate((view) => view.scrollTo(0, 1200));
+  await expect(lines).toHaveCount(1);
+  await expect(lines).toHaveText(/本月早些时候/);
+  const height = await lines.evaluate((line) => getComputedStyle(line, "::after").height);
+  expect(height).toBe("1px");
+  await scroller(page).evaluate((view) => view.scrollTo(0, 0));
+  await expect(lines).toHaveCount(0);
+});
+
+test("cards of folders are neither spread out nor too large", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await start(page);
+  const boxOf = async (item: Locator) => {
+    const box = await item.boundingBox();
+    if (!box) throw new Error("not on screen");
+    return box;
+  };
+  await expect(card(page, "")).toHaveCount(4);
+  const art = await boxOf(card(page, "").first().locator("[class*=art]"));
+  const name = await boxOf(card(page, "").first().locator("[class*=text]"));
+  expect(name.y - (art.y + art.height)).toBeCloseTo(7, 0);
+  const columns = await boxOf(grid(page).getByRole("columnheader").first().locator(".."));
+  expect(columns.y - (name.y + name.height)).toBeCloseTo(10, 0);
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  expect((await boxOf(card(page, "").first())).width).toBeLessThanOrEqual(264);
+});
+
+test("what was removed cannot be brought back once the list is cleared", async ({ page }) => {
+  await start(page);
+  await row(page, "微信图片").click();
+  await press(page, "Delete");
+  await expect(page.getByRole("button", { name: "撤销" })).toBeVisible();
+  await button(page, "清除列表…").click();
+  await page.getByRole("dialog").getByRole("button", { name: "清除" }).click();
+  await expect(page.getByText("没有最近使用的文件")).toBeVisible();
+  await expect(page.getByRole("button", { name: "撤销" })).toHaveCount(0);
+});
+
+test("changes meanwhile are read when the list is opened again", async ({ page }) => {
+  await start(page);
+  await expect(row(page, "项目计划书")).toBeVisible();
+  await card(page, "下载").dblclick();
+  await expect(page.getByRole("heading", { level: 1, name: "下载" })).toBeVisible();
+  await page.waitForTimeout(200);
+  const before = await reads(page);
+  const none = { tags: false, favorites: false, searches: false, paths: [], more: false };
+  for (let i = 0; i < 5; i++) {
+    await hostSays(page, "library.changed", { ...none, recent: true });
+  }
+  await page.waitForTimeout(200);
+  expect(await reads(page)).toBe(before);
+  await press(page, "Alt+ArrowLeft");
+  await expect.poll(() => reads(page)).toBeGreaterThan(before);
+  await isSelected(card(page, "下载"));
 });
