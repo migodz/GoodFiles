@@ -120,6 +120,7 @@
 | 索引位置的开关 | 该位置包含在另一个已启用的位置中 | “此文件夹随“{location}”编入索引。”（`settings.unavailable.indexedWithin`） |
 | “重建索引” | 没有已启用并且已连接的位置 | “需要先启用并连接索引位置。”（`settings.unavailable.noIndexLocation`） |
 | “清除缓存” | 缓存用量为 0 | “没有可清除的缓存。”（`settings.unavailable.cacheEmpty`） |
+| “保留的原图”的“清除…” | 没有保留的原图，或读取用量失败。读取完成前不显示工具提示 | “没有可清除的原图。”（`settings.unavailable.originalsEmpty`），读取失败时为“无法读取用量”（`settings.preview.originals.usageFailed`） |
 | “键盘快捷键”页的“恢复默认” | 当前为默认方案，且没有自定义内容 | “快捷键均为默认设置。”（`settings.unavailable.shortcutsDefault`） |
 | “自动更新”“更新渠道”“检查更新” | 更新由组织的管理员管理 | “更新由系统管理员管理。”（`settings.unavailable.managedUpdates`） |
 
@@ -351,12 +352,13 @@
 |---|---|---|
 | 无标题的分组 | 自 y 60 起，3 行 | 选中文件时显示预览、按空格键预览时、打开图片时 |
 | “文件类型”（`settings.preview.sectionTypes`） | 标题距上一行 12 | 说明为“关闭后，此类文件仅显示图标和属性。”（`settings.preview.typesDescription`），其后 6 行，每行 47 |
-| “播放与缓存”（`settings.preview.sectionPlayback`） | 标题距上一行 12 | 3 行，缩略图缓存行高 58 |
+| “播放与缓存”（`settings.preview.sectionPlayback`） | 标题距上一行 12 | 4 行，缩略图缓存行高 58 |
 
 - 文件类型行依次为 28 px 图示（位于 30 宽的区域内）、名称（宽 112，14 / 20 / 500）、说明（13 / 20，`text-tertiary`，单行，末尾截断）、开关，间距 14。
 - 图示：图片和音视频使用应用自带的示例缩略图，圆角 `radius-tag`，后者叠加 13 px `play`；文档、代码、压缩文件使用 `file-doc`、`file-code`、`file-zip`；字体为 22 × 28 的 `paper` 底，显示“永”字，`paper-text`。
 - 缩略图缓存行：名称后间隔 10 显示用量，其下间隔 7 为 320 × 4 的容量条，底轨 `surface-track`，填充 `text-secondary`。右侧为“清除缓存”（`settings.preview.cache.clear`）。
-- 原型未显示“打开图片时”行，按上表位置加入，高 49，其后内容相应下移。
+- 保留的原图行：名称后间隔 10 显示数量与用量，13 / 20，`text-tertiary`，其下为说明（`settings.preview.originals.description`）。右侧为“清除…”（`settings.preview.originals.clear`）。
+- 原型未显示“打开图片时”与“保留的原图”两行。前者按上表位置加入，后者位于缩略图缓存之后，为该分组的末行，各高 49，其后内容相应下移。
 
 ### 设置项
 
@@ -374,15 +376,19 @@
 | “选中音频或视频时”（`settings.preview.autoplay.title`） | 分段控件 | “不自动播放”（`settings.preview.autoplay.off`）、“静音播放”（`settings.preview.autoplay.muted`）、“播放”（`settings.preview.autoplay.on`） | 不自动播放 | 下次选中文件 | “音频和视频”关闭时不可用 | — |
 | “网络位置中的文件”（`settings.preview.networkLimit.title`） | 下拉列表 | 10 MB、50 MB、100 MB、500 MB、1 GB、“不限”（`settings.preview.networkLimit.none`） | 100 MB | 下次选中文件 | 仅用于网络位置和仅在线的文件 | — |
 | “缩略图缓存”（`settings.preview.cache.title`） | 按钮 | 上限 1 GB，不可更改 | — | 立即 | 用量为 0 时按钮不可用 | `media.clearCache` |
+| “保留的原图”（`settings.preview.originals.title`） | 按钮 | 没有上限，不自动清除 | — | 确认后立即 | 读取用量完成前、读取失败时或没有保留的原图时，按钮不可用 | 见 [data.md](data.md#设置与快捷键) |
 
 ### 数据
 
 - 文件类型的说明列出该类文件的预览内容，不随文件变化。
+- 保留的原图的数量与用量在进入本页时读取，格式为“{count} 张，{size}”（`settings.preview.originals.usage`），读取完成前不显示，没有原图时同样不显示。读取失败时显示“无法读取用量”（`settings.preview.originals.usageFailed`），重新进入本页时再次读取。
 - 缓存用量来自 `media.cacheInfo`，进入本页时读取，格式为“{used}，上限 {limit}”（`settings.preview.cache.usage`）。读取完成前不显示用量，容量条只显示底轨。
 
 ### 状态与操作
 
-- “清除缓存”不需要确认，执行期间按钮为“处理中”，完成后用量更新为 0，并通知“缓存已清除，释放 {size} 空间”（`toast.cacheCleared`）；失败时重新读取用量，并通知“无法清除缓存”（`settings.preview.cache.failed`）。可见的缩略图随后重新生成。
+- “清除…”显示确认对话框：标题 `dialog.clearOriginals.title`，说明 `dialog.clearOriginals.description`，按钮为“取消”（`common.cancel`）与“清除原图”（`dialog.clearOriginals.confirm`，[危险按钮](../components.md#2-按钮)），默认焦点位于“取消”。确认后按钮为“处理中”，完成后更新数量与用量，并通知 `toast.originalsCleared`，不含撤销；失败时重新读取用量，并通知“无法清除原图”（`settings.preview.originals.failed`）。编辑后的图片不受影响。
+- 清除原图时，图片编辑的撤销记录一并清除，此前通知中的“撤销”随之移除。各窗口中已打开的图片裁剪与图片调整按[再次编辑](images.md#再次编辑)处理，不得将以原图为基准的编辑保存到已编辑的图片。
+- “清除缓存”不删除保留的原图，不需要确认，执行期间按钮为“处理中”，完成后用量更新为 0，并通知“缓存已清除，释放 {size} 空间”（`toast.cacheCleared`）；失败时重新读取用量，并通知“无法清除缓存”（`settings.preview.cache.failed`）。可见的缩略图随后重新生成。
 - 设置打开期间按 Alt P 不生效。
 
 ### 窗口尺寸与语言
