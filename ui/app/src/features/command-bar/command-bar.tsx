@@ -27,14 +27,15 @@ import {
 
 /** All but the field, which has to be there for the first key. */
 const Body = later(
-  () => import("./body").then((m) => m.Body),
-  () => {
-    unread = true;
-    closeCommandBar();
-  },
+  () =>
+    import("./body").then((m) => {
+      read = true;
+      return m.Body;
+    }),
+  closeCommandBar,
 );
-/** Whether it could not be read the last time. It leaves then, so that opening tries again. */
-let unread = false;
+/** Until it was read, it leaves when the bar closes, so that opening it tries again. */
+let read = false;
 
 /** What floats above the bar and is closed by a press elsewhere. */
 const OPENED = ":is([role='menu'], [role='dialog']):popover-open";
@@ -67,7 +68,6 @@ export function CommandBar() {
     // Asked for again while it is open: the text is marked, ready to be replaced.
     else if (element?.open) field?.select();
     else {
-      unread = false;
       element?.showModal();
       field?.setSelectionRange(field.value.length, field.value.length);
     }
@@ -112,7 +112,7 @@ export function CommandBar() {
       }}
     >
       <Field input={input} />
-      {(open || !unread) && <Body input={input} />}
+      {(open || read) && <Body input={input} />}
     </dialog>
   );
 }

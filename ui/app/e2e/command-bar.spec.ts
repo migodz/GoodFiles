@@ -484,6 +484,36 @@ test("when the rest of the bar cannot be read, it closes and can be opened again
   await expect(field(page)).toBeFocused();
 });
 
+test("a bar that is closed before all of it is there can be opened again", async ({ page }) => {
+  let fail = () => {};
+  const failing = new Promise<void>((resolve) => {
+    fail = resolve;
+  });
+  let failed = false;
+  await page.route(/\/body-[^/]+\.js/, async (route) => {
+    if (failed) return route.continue();
+    await failing;
+    await route.abort();
+  });
+  await page.goto(`/?${new URLSearchParams({ page: "folder", path: "D:\\工作", lang: "zh-CN" })}`);
+  await expect(page.getByRole("grid")).toBeFocused();
+  await page.keyboard.press("Control+k");
+  await expect(field(page)).toBeFocused();
+  await page.mouse.click(5, 300);
+  await expect(page.locator("dialog:modal")).toHaveCount(0);
+  // The keys belong to the page again at once.
+  await page.keyboard.press("Control+k");
+  await expect(field(page)).toBeFocused();
+  await page.mouse.click(5, 300);
+  fail();
+  failed = true;
+  await expect(async () => {
+    await page.keyboard.press("Control+k");
+    await expect(dialog(page).getByRole("contentinfo")).toBeVisible({ timeout: 500 });
+  }).toPass();
+  await expect(field(page)).toBeFocused();
+});
+
 test("keys that come with the first drawing of the bar are not lost", async ({ page }) => {
   await page.addInitScript(() => {
     const type = ({ target: field }: Event) => {
