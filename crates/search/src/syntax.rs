@@ -1781,7 +1781,10 @@ mod tests {
             assert_eq!(parse(text, TODAY), parse("报告 -草稿", TODAY), "{text}");
         }
         // Without the space it is excluded as a part of a name.
-        assert_eq!(parse("-日期：待定", TODAY), parse("-\"日期：待定\"", TODAY));
+        for text in ["日期：待定", "标题：草稿"] {
+            let quoted = format!("-\"{text}\"");
+            assert_eq!(parse(&format!("-{text}"), TODAY), parse(&quoted, TODAY));
+        }
         // Without the sign it can be a part of a name.
         assert_eq!(read("日期： 待定"), words("日期： 待定"));
         assert_eq!(read("-标签： \"草稿\""), Not(Box::new(Tag("草稿".into()))));
@@ -2836,6 +2839,34 @@ mod tests {
             assert!(
                 matches!(&both, All(parts) if parts.len() == 2 && parts[1] == words(rest)),
                 "{text}: {both:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_end_of_a_range_depends_on_the_day() {
+        let day = |year, month, day| Day::new(year, month, day).unwrap();
+        for (today, text, from, to) in [
+            // The first day after last week, when the last Wednesday is in that week.
+            (
+                day(2026, 12, 28),
+                "日期:上周到周三",
+                day(2026, 12, 21),
+                day(2026, 12, 31),
+            ),
+            // There is no other such day soon.
+            (
+                day(2025, 6, 1),
+                "日期:去年到2月29日",
+                day(2024, 1, 1),
+                day(2024, 3, 1),
+            ),
+        ] {
+            let found = parse(text, today);
+            assert_eq!(
+                found.expression,
+                Expression::Modified(Some(from), Some(to)),
+                "{text}"
             );
         }
     }
