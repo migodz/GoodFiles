@@ -39,7 +39,9 @@ pub struct Setup {
     pub address: Option<Address>,
     /// Folder for the list of applications.
     pub data: PathBuf,
-    /// The program that other applications start.
+    /// The program that other applications start. In an installation it lies in the folder of
+    /// one version, which is removed some time after an update, and the command that contains it
+    /// ends with it. Only a copy whose path never changes, beside the launcher, could avoid this.
     pub connector: PathBuf,
     pub limits: Limits,
     /// Who the next connections come from.

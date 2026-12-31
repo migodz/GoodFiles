@@ -464,6 +464,19 @@ impl World {
 
     fn connect_from(&self, name: &str, program: &str) -> Client {
         self.come_from(program);
+        self.begin(name)
+    }
+
+    fn connect_through(&self, name: &str, connector: &std::path::Path, program: &str) -> Client {
+        *lock(&self.desk.setup.peer) = Some(Peer {
+            process: 1,
+            program: Some(connector.into()),
+            started_by: Some(program.into()),
+        });
+        self.begin(name)
+    }
+
+    fn begin(&self, name: &str) -> Client {
         let connection = connect(&self.address).unwrap();
         let (sender, messages) = channel();
         let mut reader = BufReader::new(connection.reader);
@@ -1117,6 +1130,36 @@ fn a_declined_program_never_gets_the_access_of_a_namesake() {
     again.start("read_preview", arguments);
     let approval = world.approval();
     assert_eq!(approval.client.program.as_deref(), Some("/evil/Tester.exe"));
+}
+
+/// The program that a connection comes through tells who has started it, so it must be ours.
+#[test]
+fn a_connection_program_of_another_copy_gets_nothing() {
+    let world = World::new("foreign", quick());
+    let own = world.root.join("goodfiles-mcp.exe");
+    let other = world.root.join("other/goodfiles-mcp.exe");
+    fs::create_dir_all(other.parent().unwrap()).unwrap();
+    for program in [&own, &other] {
+        fs::write(program, "").unwrap();
+    }
+    let started = "/apps/Tester.exe";
+    let connect = |through: &PathBuf| {
+        let mut client = world.connect_through("Tester", through, started);
+        let call = client.start("search_files", json!({ "query": "x" }));
+        (client, call)
+    };
+    let (mut client, call) = connect(&own);
+    let approval = world.approval();
+    assert_eq!(approval.client.program.as_deref(), Some(started));
+    let (access, folders) = (READ, vec![world.path("open")]);
+    let decision = McpDecision::Connect { access, folders };
+    world.answer(&approval.id, decision).unwrap();
+    assert!(client.finish(call).is_ok());
+
+    let (mut client, call) = connect(&other);
+    let refusal = client.finish(call).unwrap_err();
+    assert!(refusal.contains("another copy"), "{refusal}");
+    assert!(world.approvals().is_empty());
 }
 
 #[test]

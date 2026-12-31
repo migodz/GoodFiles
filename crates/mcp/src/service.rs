@@ -2,12 +2,13 @@
 //! has checked, so everything is limited, and no connection waits for another one.
 
 use crate::changes::Proposal;
-use crate::clients::Who;
+use crate::clients::{Who, is_connector};
 use crate::desk::{BROKEN, Caller, Desk, Grant};
 use crate::reach::Reach;
 use crate::{lock, reads};
 use gf_contracts::ErrorInfo;
 use gf_contracts::mcp::McpAccess;
+use gf_mcp_server::installation::belong_together;
 use gf_mcp_server::pipe::{Address, Closer, Connection, Listener, Peer, Writer};
 use gf_mcp_server::tools::Call;
 use gf_mcp_server::wire::{self, FromApp, ToApp, VERSION};
@@ -18,7 +19,7 @@ use std::io::{self, BufReader, ErrorKind};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -29,6 +30,10 @@ pub const CONNECTIONS_PER_PROGRAM: usize = 24;
 const CALLS: usize = 8;
 /// Arguments of one call in bytes.
 const LONGEST_ARGUMENTS: usize = 512 << 10;
+
+const FOREIGN: &str = "This program belongs to another copy of GoodFiles than the one that is \
+    running. Ask the user to connect this application with the command that GoodFiles shows under \
+    Settings > MCP server.";
 
 /// For connections and calls, never used twice.
 fn number() -> u64 {
@@ -117,11 +122,6 @@ impl Service {
             .is_some_and(|link| link.declined)
     }
 
-    /// Nobody waits for the answer to a request of a connection that has ended.
-    pub fn is_connected(&self, connection: u64) -> bool {
-        lock(&self.links).contains_key(&connection)
-    }
-
     /// Ends connections that did not say what they want.
     pub fn close_silent(&self, greeting: Duration) {
         for link in lock(&self.links).values() {
@@ -194,6 +194,7 @@ fn open(desk: &Arc<Desk>, connection: Connection, links: &Links) -> io::Result<(
         },
         desk: desk.clone(),
         peer,
+        foreign: OnceLock::new(),
         writer: Mutex::new(Some(writer)),
         calls: Mutex::default(),
     });
@@ -239,6 +240,8 @@ struct Line {
     place: Taken,
     desk: Arc<Desk>,
     peer: Peer,
+    /// See [`Line::is_foreign`].
+    foreign: OnceLock<bool>,
     writer: Mutex<Option<Writer>>,
     calls: Mutex<HashMap<u64, CancelToken>>,
 }
@@ -299,6 +302,17 @@ impl Line {
         Ok(())
     }
 
+    /// Whether this is a `goodfiles-mcp.exe` that does not belong to this application. It could
+    /// say anything about who has started it.
+    fn is_foreign(&self) -> bool {
+        *self.foreign.get_or_init(|| {
+            let program = self.peer.program.as_ref();
+            program.is_some_and(|program| {
+                is_connector(program) && !belong_together(&self.desk.setup.connector, program)
+            })
+        })
+    }
+
     fn send(&self, message: &FromApp) -> io::Result<()> {
         match &mut *lock(&self.writer) {
             Some(writer) => wire::send(writer, message),
@@ -327,6 +341,9 @@ impl Line {
             waiting: &waiting,
         };
         let answer = catch_unwind(AssertUnwindSafe(|| {
+            if self.is_foreign() {
+                return Err(FOREIGN.into());
+            }
             let who = Who::new(caller, &self.peer)
                 .ok_or("This application does not tell its name, so it gets no access.")?;
             answer(&self.desk, &who, &turn, tool, arguments)
@@ -369,7 +386,7 @@ pub fn answer(
     let call = Call::read(tool, arguments.clone())?;
     if let Call::Status(status) = &call {
         // Looking at a request is no reason to ask the user for access.
-        let grant = desk.grant(&who.id)?;
+        let grant = desk.known(who, caller)?;
         return desk.follow(&grant, caller, &status.request_id);
     }
     let grant = desk.admit(who, caller)?;
