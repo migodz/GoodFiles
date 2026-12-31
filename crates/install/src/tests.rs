@@ -2,6 +2,9 @@ use crate::{Attempt, Failure, Installation, PROGRAM, State, Trial};
 use std::fs;
 use std::path::PathBuf;
 
+mod manifest;
+mod package;
+
 /// An installation with these versions, removed at the end.
 struct Folder(Installation);
 
@@ -213,6 +216,12 @@ fn only_the_current_version_confirms() {
     assert_eq!(folder.0.state().unwrap(), state);
     // Nothing but the state knows which one works; without it, the newer one is on trial.
     assert_eq!(folder.0.other(&[]).unwrap(), on_trial("1.1.0", "1.0.0", 0));
+    // Neither does a version that cannot store its answer: it is taken back.
+    let blocked = folder.0.root().join("state.new");
+    fs::create_dir(&blocked).unwrap();
+    folder.0.confirm(&new).unwrap_err();
+    assert_eq!(folder.0.other(&[]).unwrap(), on_trial("1.1.0", "1.0.0", 0));
+    fs::remove_dir(&blocked).unwrap();
     assert!(folder.0.confirm(&new).unwrap());
     assert_eq!(folder.0.other(&[]).unwrap(), State::new("1.1.0".into()));
     assert!(!folder.0.is_on_trial(&new));

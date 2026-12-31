@@ -1,4 +1,5 @@
-use crate::{PROGRAM, State, Trial};
+use crate::{PROGRAM, State, Trial, version_of};
+use semver::Version;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -10,6 +11,7 @@ use std::time::{Duration, Instant};
 /// goodfiles.exe            the launcher, whose path never changes
 /// state.json               which version runs
 /// versions/<name>/         one version, complete as soon as it has this name
+/// versions/~<name>/        one that is being prepared
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Installation {
@@ -20,7 +22,7 @@ const STATE: &str = "state.json";
 const VERSIONS: &str = "versions";
 /// In the folder of a version that has worked after an update. Tells it from one that was only
 /// prepared when the state is lost.
-const CONFIRMED: &str = "confirmed";
+pub(crate) const CONFIRMED: &str = "confirmed";
 
 impl Installation {
     pub fn at(root: impl Into<PathBuf>) -> Self {
@@ -107,9 +109,25 @@ impl Installation {
         }
     }
 
+    /// The version that starts next, or runs already. A release may not be older, and an update
+    /// has to be newer. `None` when nothing is installed.
+    pub fn installed_version(&self) -> io::Result<Option<Version>> {
+        let state = match self.state() {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            state => state?,
+        };
+        let next = state.next.filter(|next| self.has(next));
+        let names = [Some(state.current), next];
+        Ok(names
+            .iter()
+            .flatten()
+            .filter_map(|name| version_of(name))
+            .max())
+    }
+
     /// `None` when the file is missing or damaged.
     pub fn stored(&self) -> io::Result<Option<State>> {
-        let text = patiently(|| match fs::read(self.root.join(STATE)) {
+        let text = patiently(BRIEFLY, || match fs::read(self.root.join(STATE)) {
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
             result => result,
         })?;
@@ -145,13 +163,13 @@ impl Installation {
         file.write_all(&serde_json::to_vec_pretty(state)?)?;
         file.sync_all()?;
         drop(file);
-        patiently(|| fs::rename(&temporary, self.root.join(STATE)))
+        patiently(BRIEFLY, || fs::rename(&temporary, self.root.join(STATE)))
     }
 
     /// Waits for the other processes that hold it. Dropping the file gives the lock back, and so
     /// does the end of the process.
     fn lock(&self, name: &str) -> io::Result<File> {
-        let file = patiently(|| File::create(self.root.join(name)))?;
+        let file = patiently(BRIEFLY, || File::create(self.root.join(name)))?;
         file.lock()?;
         Ok(file)
     }
@@ -159,7 +177,7 @@ impl Installation {
     /// Held by the launcher that installs an update, until the new version has answered.
     /// `None` while another launcher has it.
     pub fn turn(&self) -> io::Result<Option<File>> {
-        let file = patiently(|| File::create(self.root.join("start.lock")))?;
+        let file = patiently(BRIEFLY, || File::create(self.root.join("start.lock")))?;
         match file.try_lock() {
             Ok(()) => Ok(Some(file)),
             Err(TryLockError::WouldBlock) => Ok(None),
@@ -174,7 +192,7 @@ impl Installation {
             .names()?
             .into_iter()
             .filter(|name| self.has(name) && !except.contains(&name.as_str()))
-            .filter_map(|name| Some((semver::Version::parse(&name).ok()?, name)))
+            .filter_map(|name| Some((Version::parse(&name).ok()?, name)))
             .collect();
         names.sort();
         let confirmed = |(_, name): &&(_, String)| self.version(name).join(CONFIRMED).exists();
@@ -192,8 +210,12 @@ impl Installation {
     }
 
     /// Removes versions that nothing needs any more, and what an interrupted download left.
-    /// What is still in use stays until the next time.
+    /// What is still in use stays until the next time, and so does everything while a version
+    /// is being prepared, which may copy from any of them.
     pub fn tidy(&self) -> io::Result<()> {
+        let Some(_preparing) = self.preparing()? else {
+            return Ok(());
+        };
         let _lock = self.lock("state.lock")?;
         let state = self.state()?;
         for entry in fs::read_dir(self.versions())?.flatten() {
@@ -210,12 +232,16 @@ impl Installation {
     }
 }
 
-/// Virus scanners and backups open files for a moment and keep others from replacing them.
-fn patiently<R>(attempt: impl Fn() -> io::Result<R>) -> io::Result<R> {
+/// For what the start of the application waits for.
+const BRIEFLY: Duration = Duration::from_secs(1);
+
+/// Virus scanners and backups open files for a moment and keep others from replacing them, or
+/// the folder around them. Tries again until then, or until the time is over.
+pub(crate) fn patiently<R>(limit: Duration, attempt: impl Fn() -> io::Result<R>) -> io::Result<R> {
     let since = Instant::now();
     loop {
         match attempt() {
-            Err(error) if is_brief(&error) && since.elapsed() < Duration::from_secs(1) => {
+            Err(error) if is_brief(&error) && since.elapsed() < limit => {
                 std::thread::sleep(Duration::from_millis(20));
             }
             result => return result,
@@ -226,7 +252,10 @@ fn patiently<R>(attempt: impl Fn() -> io::Result<R>) -> io::Result<R> {
 /// Whether the reason is likely to pass by itself.
 fn is_brief(error: &io::Error) -> bool {
     error.kind() == ErrorKind::PermissionDenied
-        || (cfg!(windows) && error.raw_os_error() == Some(SHARING_VIOLATION))
+        || (cfg!(windows)
+            && (error.raw_os_error() == Some(SHARING_VIOLATION)
+                // A file that was removed stays in its folder until the others close it.
+                || error.kind() == ErrorKind::DirectoryNotEmpty))
 }
 
 /// Removes the folder as a whole or not at all: other programs may still run from it, such as
@@ -266,7 +295,7 @@ const SHARING_VIOLATION: i32 = 32;
 
 /// A version number has no characters that lead out of the installation, so a damaged state
 /// never does.
-fn is_name(name: &str) -> bool {
+pub(crate) fn is_name(name: &str) -> bool {
     name.len() <= 64 && semver::Version::parse(name).is_ok()
 }
 
@@ -292,32 +321,37 @@ pub fn is_first_start() -> bool {
     })
 }
 
-/// The version that a program belongs to.
-fn version_of(program: &Path) -> Option<&str> {
+/// The name of the version that a program belongs to.
+fn name_of(program: &Path) -> Option<&str> {
     program.parent()?.file_name()?.to_str()
 }
 
 impl Installation {
     pub(crate) fn confirm(&self, program: &Path) -> io::Result<bool> {
-        let own = version_of(program);
+        let own = name_of(program);
         // Reading takes no lock: nearly every start ends here.
         let state = self.state()?;
         if own != Some(state.current.as_str()) || state.trial.is_none() {
             return Ok(own == Some(state.current.as_str()));
         }
-        File::create(self.version(&state.current).join(CONFIRMED))?;
-        self.change(|state| {
+        let is_current = self.change(|state| {
             let is_current = own == Some(state.current.as_str());
             if is_current {
                 state.confirm();
             }
             is_current
-        })
+        })?;
+        if is_current {
+            // Only after the state, so that no version has it that was taken back. Without it,
+            // a lost state leads to another trial.
+            let _ = File::create(self.version(&state.current).join(CONFIRMED));
+        }
+        Ok(is_current)
     }
 
     pub(crate) fn is_on_trial(&self, program: &Path) -> bool {
         self.state().is_ok_and(|state| {
-            state.trial.is_some() && version_of(program) == Some(state.current.as_str())
+            state.trial.is_some() && name_of(program) == Some(state.current.as_str())
         })
     }
 }

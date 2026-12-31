@@ -1,0 +1,26 @@
+[package]
+name = "gf-release"
+description = "Developer commands that pack and sign a version. Never shipped."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "goodfiles-release"
+path = "src/main.rs"
+
+[dependencies]
+gf-install.workspace = true
+lzma-rust2.workspace = true
+semver.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = ["Win32_Security_Cryptography"] }
+
+[lints]
+workspace = true
