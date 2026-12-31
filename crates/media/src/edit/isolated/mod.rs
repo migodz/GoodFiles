@@ -305,13 +305,14 @@ fn encode(
     about: &Metadata,
     alive: &dyn Fn(),
 ) -> Result<Vec<u8>, ErrorInfo> {
-    let opaque = pixels.opaque();
+    let mut opaque = pixels.opaque();
     let (format, quality) = match wanted.format {
         ImageFormat::Tiff => return write_tiff(&pixels, opaque, about),
         ImageFormat::Png => (Format::Png, None),
         ImageFormat::Jpeg => {
             if !opaque {
                 pixels.put_on_white();
+                opaque = true;
             }
             (Format::Jpeg, Some(wanted.quality.clamp(1, 100)))
         }

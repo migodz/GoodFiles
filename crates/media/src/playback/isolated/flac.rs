@@ -110,7 +110,9 @@ pub fn comments(data: &[u8], about: &mut About) -> Option<()> {
         };
         about.tags.set(tag, &value);
     }
-    about.tags.set_all(Tag::Artist, &artists);
+    about
+        .tags
+        .set_all(Tag::Artist, artists.iter().map(String::as_str));
     Some(())
 }
 
@@ -150,8 +152,8 @@ mod tests {
 
     #[test]
     fn several_artists_are_shown_together() {
-        let mut data = vec![0, 0, 0, 0, 3, 0, 0, 0];
-        for line in ["ARTIST=One", "title=Song", "Artist=Two"] {
+        let mut data = vec![0, 0, 0, 0, 4, 0, 0, 0];
+        for line in ["ARTIST=One", "title=Song", "Artist=Two", "ARTIST=One"] {
             data.extend((line.len() as u32).to_le_bytes());
             data.extend(line.as_bytes());
         }

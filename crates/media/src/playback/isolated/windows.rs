@@ -651,7 +651,7 @@ impl Reader {
         for (tag, key) in keys {
             // SAFETY: The key lives through the call.
             if let Ok(value) = unsafe { store.GetValue(&key) } {
-                about.tags.set(tag, &value.to_string());
+                about.tags.set_all(tag, value.to_string().split("; "));
             }
         }
         Ok(())
