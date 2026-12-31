@@ -1,7 +1,7 @@
 //! Starts applications the way File Explorer does.
 
 use crate::items::{self, extension, units};
-use gf_contracts::{ErrorCode, ErrorInfo};
+use gf_contracts::{ErrorCode, ErrorInfo, path_text};
 use gf_runtime::{Context, NativeWindow, Result};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -78,7 +78,7 @@ impl Start {
             Some(folder) if fits(folder) => folder.as_os_str().into(),
             Some(folder) => {
                 let error = ErrorInfo::new(ErrorCode::PathTooLong);
-                return Err(error.at(folder.to_string_lossy()));
+                return Err(error.at(path_text(folder)));
             }
             None => working_folder(&self.file)?.unwrap_or_default(),
         };
@@ -119,7 +119,7 @@ fn working_folder(file: &Path) -> Result<Option<HSTRING>> {
         return Ok(Some(folder.as_os_str().into()));
     }
     if starts_by_itself(&extension) {
-        return Err(ErrorInfo::new(ErrorCode::PathTooLong).at(file.to_string_lossy()));
+        return Err(ErrorInfo::new(ErrorCode::PathTooLong).at(path_text(file)));
     }
     Ok(Some(system_folder().as_os_str().into()))
 }
