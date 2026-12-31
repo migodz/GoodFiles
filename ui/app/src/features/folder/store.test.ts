@@ -2,6 +2,7 @@ import type { ViewSpec } from "@goodfiles/contracts";
 import { encodeEntries, encodeOrder } from "@goodfiles/contracts/testing";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { connect } from "../../core/bridge";
+import { installFeatures } from "../../core/feature";
 import { activeTab, navigate, placeOf } from "../../core/navigation";
 import { useSelection } from "../../core/selection";
 import {
@@ -11,6 +12,7 @@ import {
   leaveFolder,
   openFolder,
   openParent,
+  openRow,
   refresh,
   select,
   setup,
@@ -22,7 +24,7 @@ import {
 interface Request {
   id: number;
   method: string;
-  params: { path?: string; view?: ViewSpec };
+  params: { path?: string; view?: ViewSpec; items?: unknown; paths?: unknown };
 }
 
 /** The host: keeps what was asked, and answers when a test says so. */
@@ -432,4 +434,33 @@ test("a position does not return in another view, but the current item does", as
   await arrive("D:\\A");
   expect(get().reveal).toEqual({ row: 3 });
   useFolder.setState({ views: new Map() });
+});
+
+test("a file opens in its application, and is remembered", async () => {
+  openFolder(place("C:\\files"));
+  await arrive("C:\\files");
+  const before = sent("shell.open").length;
+  openRow(1);
+  expect(sent("shell.open")).toHaveLength(before + 1);
+  const path = "C:\\files\\b";
+  expect(sent("shell.open").at(-1)?.params.items).toEqual([{ kind: "path", path }]);
+  await answer(sent("shell.open").at(-1));
+  expect(sent("library.recordOpened").at(-1)?.params.paths).toEqual([path]);
+});
+
+test("a feature can open the files that it knows", async () => {
+  const taken: string[] = [];
+  installFeatures([
+    { id: "other", openFile: ({ name }) => name === "c" },
+    { id: "viewer", openFile: ({ name, path }) => name === "b" && taken.push(path) > 0 },
+  ]);
+  openFolder(place("C:\\pictures"));
+  await arrive("C:\\pictures");
+  const before = sent("shell.open").length;
+  openRow(1);
+  expect(taken).toEqual(["C:\\pictures\\b"]);
+  expect(sent("shell.open")).toHaveLength(before);
+  openRow(0);
+  expect(sent("shell.open")).toHaveLength(before + 1);
+  installFeatures([]);
 });

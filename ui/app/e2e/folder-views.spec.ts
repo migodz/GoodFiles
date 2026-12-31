@@ -128,3 +128,25 @@ test("without room only the chosen view keeps its name", async ({ page }) => {
   await view(page, TILES).hover();
   await expect(page.locator("[popover][aria-hidden='true']")).toHaveText(TILES);
 });
+
+test("the scroll bar shows also for a view that comes later", async ({ page }) => {
+  await page.goto(open({ rows: "1000" }));
+  await expect(list(page)).toBeVisible();
+  const area = page.locator("main [data-scroll-area]").first();
+  const bar = area.locator("xpath=following-sibling::*[1]");
+  await expect(bar).toBeVisible();
+  await area.evaluate((each) => {
+    // Without a drawing of what is around it, like a part that is read later.
+    const spacer = document.createElement("div");
+    spacer.style.flex = "none";
+    const rest = [...each.children] as HTMLElement[];
+    for (const child of rest) child.style.display = "none";
+    Object.assign(window, { spacer });
+    each.append(spacer);
+  });
+  await expect(bar).toBeHidden();
+  await page.evaluate(() => {
+    (window as unknown as { spacer: HTMLElement }).spacer.style.height = "5000px";
+  });
+  await expect(bar).toBeVisible();
+});
