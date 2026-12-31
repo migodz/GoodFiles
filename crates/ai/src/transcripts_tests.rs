@@ -213,7 +213,8 @@ fn a_recording_that_was_moved_into_a_closed_folder_loses_its_transcript() {
     fs::create_dir_all(world.folder.join("private")).unwrap();
     fs::rename(world.path("a.m4a"), world.path("private/a.m4a")).unwrap();
     exclude(&world, "private");
-    world.until(|| kept(&world).len() == 2);
+    world.until(|| seen(&world).contains("private"));
+    assert_eq!(kept(&world).len(), 2);
 
     // A new start, and folders that were closed already, are no reason to look again.
     fs::rename(world.path("c.m4a"), world.path("d.m4a")).unwrap();
@@ -229,7 +230,6 @@ fn a_recording_that_was_moved_into_a_closed_folder_loses_its_transcript() {
         );
         store
     };
-    world.until(|| seen(&world).contains("private"));
     let store = started(&[&private]);
     assert!(store.get(&at("d.m4a")).is_some() && store.get(&at("b.m4a")).is_some());
     // Opened and closed again while the application did not run.
