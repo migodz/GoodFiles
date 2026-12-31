@@ -21,7 +21,8 @@ import {
   type Question,
   questionOf,
 } from "./model";
-import { decide, leaveConflicts, useConflicts } from "./store";
+import { useConflicts } from "./state";
+import { decide, leaveConflicts } from "./store";
 
 /** What to do with an item whose name is taken at the target. */
 export function ConflictDialog() {

@@ -1,6 +1,5 @@
-// Which operation is asked about, and what was answered.
+// Asks about names that are taken, and says the answers to the host.
 import type { Conflict, OperationStatus, Resolution, TaskId } from "@goodfiles/contracts";
-import { create } from "zustand";
 import { call } from "../../../core/bridge";
 import { activeTab, placeOf } from "../../../core/navigation";
 import { notify, showError } from "../../../core/notice";
@@ -9,25 +8,7 @@ import { hasGoneOn, moment } from "../attention";
 import { shortName } from "../short-name";
 import { cancelTask, useTasks } from "../tasks";
 import { hasQuestions, isForGood, isMove, needsOwnAnswer } from "./model";
-
-interface Conflicts {
-  open: boolean;
-  task: TaskId | null;
-  /** Nothing has been written yet: closing gives up the whole operation. */
-  before: boolean;
-  /** Another number each time that it opens. */
-  time: number;
-  /** `Conflict::id` of this operation. */
-  answered: ReadonlySet<number>;
-}
-
-export const useConflicts = create<Conflicts>(() => ({
-  open: false,
-  task: null,
-  before: false,
-  time: 0,
-  answered: new Set(),
-}));
+import { useConflicts } from "./state";
 
 const { getState, setState } = useConflicts;
 
@@ -58,7 +39,11 @@ function show(task: TaskId, before: boolean): void {
 }
 
 /** For what waits in the list of transfers. */
-export const reviewConflicts = (task: TaskId): void => show(task, false);
+export function reviewConflicts(task: TaskId): void {
+  show(task, false);
+  // Also when nothing has been started from this window.
+  watchConflicts();
+}
 
 /**
  * Opens for operations of this window that have not begun to write, while the reader waits for
@@ -83,7 +68,12 @@ function look(): void {
   }
 }
 
+let watching = false;
+
+/** From now on. */
 export function watchConflicts(): void {
+  if (watching) return;
+  watching = true;
   waitForDialog(() => getState().open);
   useTasks.subscribe(look);
   useTasks.subscribe(tellLate);
@@ -93,6 +83,8 @@ export function watchConflicts(): void {
     look();
     askNext();
   });
+  look();
+  tellLate();
 }
 
 /** Of this window, and told already. */

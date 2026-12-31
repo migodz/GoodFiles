@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { hostSays, sentTo } from "./host";
+import { allRead, hostSays, sentTo } from "./host";
 
 const open = async (page: Page, state = "long") => {
   const query = new URLSearchParams({
@@ -10,6 +10,7 @@ const open = async (page: Page, state = "long") => {
     theme: "light",
   });
   await page.goto(`/?${query}`);
+  await allRead(page);
   await expect(row(page, "样片")).toBeVisible();
 };
 const row = (page: Page, name: string) => page.getByRole("row").filter({ hasText: name }).first();

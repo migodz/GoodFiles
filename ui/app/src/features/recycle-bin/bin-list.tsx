@@ -21,7 +21,9 @@ import { PathText, useListDate } from "../operations/path-text";
 import { parentPath } from "../operations/paths";
 import { Picture } from "../operations/pictures";
 import css from "./bin-list.module.css";
-import { openSelected, picturedOf, type SelectHow, select, sortBy, useBin } from "./store";
+import { openSelected } from "./restore";
+import { useBin } from "./state";
+import { picturedOf, type SelectHow, select, sortBy } from "./store";
 
 const compact = matchMedia(`(max-height: ${tokens.layout.compactHeight - 1}px)`);
 const watchCompact = (changed: () => void) => {

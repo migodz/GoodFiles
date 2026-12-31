@@ -1,10 +1,11 @@
 import { expect, type Page, test } from "@playwright/test";
-import { hostSays, sentTo, started } from "./host";
+import { allRead, hostSays, sentTo, started } from "./host";
 
 const FOLDER = "D:\\工作\\秋季画册项目";
 const openFolder = async (page: Page, state = "") => {
   const path = encodeURIComponent(FOLDER);
   await page.goto(`/?lang=en&now=2026-12-30T10:20&page=folder&path=${path}&state=${state}`);
+  await allRead(page);
   await expect(page.getByRole("grid")).toBeVisible();
 };
 const row = (page: Page, name: string) => page.getByRole("row").filter({ hasText: name });
@@ -300,6 +301,7 @@ test("details of several files show how far they are, and can be stopped", async
   await page.goto(
     `/?lang=en&page=folder&path=${encodeURIComponent(FOLDER)}&rows=200&state=slow-details`,
   );
+  await allRead(page);
   await expect(page.getByRole("grid")).toBeVisible();
   await row(page, "docx").first().click();
   await page.keyboard.press("Shift+End");
@@ -323,6 +325,7 @@ test("details of several files show how far they are, and can be stopped", async
 
 test("a version of a file in a library is restored where the file is", async ({ page }) => {
   await page.goto(`/?lang=en&page=folder&path=${encodeURIComponent("::{library}")}`);
+  await allRead(page);
   await versionsOf(page, "画册版式 V3");
   await restoreFirst(page);
   await expect.poll(() => started(page)).toHaveLength(1);

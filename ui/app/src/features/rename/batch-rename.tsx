@@ -1,14 +1,16 @@
 import type { Operation, TaskId } from "@goodfiles/contracts";
 import { useEffect, useMemo, useRef } from "react";
-import { create, useStore } from "zustand";
+import { useStore } from "zustand";
 import { replaceContent } from "../../core/content";
 import { useText } from "../../core/environment";
 import { focusPage } from "../../core/focus";
 import { useLocations } from "../../core/locations";
 import { notify, showError } from "../../core/notice";
+import { hasGoneOn, moment } from "../operations/attention";
 import { Page } from "../operations/page";
 import { parentPath, stepsTo } from "../operations/paths";
 import { allFailures, attempt, type Outcome, selectWhenListed, tell } from "../operations/perform";
+import { selectedItems } from "../operations/selected";
 import { cancelTask } from "../operations/tasks";
 import { undoable } from "../operations/undo";
 import { followNames, type NameCheck } from "./check";
@@ -16,14 +18,22 @@ import { NameList } from "./name-list";
 import { RulePanel } from "./rule-panel";
 import type { RuleSpec } from "./rules";
 import { actionsOf, allImages, createSession, type RenameItem, type SessionStore } from "./session";
+import { isShown, useShown } from "./shown";
 
-interface Shown {
-  apply: () => void;
-  close: () => void;
+export async function openForSelected(): Promise<void> {
+  const since = moment();
+  const items = (await selectedItems()).map(
+    ({ path, name, kind, modifiedMs }): RenameItem => ({
+      // The numbers of the entries end with the list, which the new page replaces.
+      item: { kind: "path", path },
+      path,
+      name,
+      kind,
+      modifiedMs,
+    }),
+  );
+  if (items.length > 0 && !hasGoneOn(since) && !isShown()) openBatchRename(items);
 }
-
-/** What the shortcuts work on: the page that is on screen. */
-export const useShown = create<{ page: Shown | null }>(() => ({ page: null }));
 
 /** Shows new names for the items instead of the folder that is open, until they are applied. */
 export function openBatchRename(items: readonly RenameItem[], rules?: readonly RuleSpec[]): void {

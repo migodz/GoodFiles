@@ -1,11 +1,11 @@
 // Every operation of the host as it stands now. Pages, dialogs and notices read it from here,
-// and start their own operations through `startOperation`.
-import type { ErrorInfo, Operation, OperationStatus, TaskId } from "@goodfiles/contracts";
+// and start their own operations through `startOperation` in start.ts.
+import type { ErrorInfo, OperationStatus, TaskId } from "@goodfiles/contracts";
 import { create } from "zustand";
 import { call, HostError, on } from "../../core/bridge";
 import { showError } from "../../core/notice";
 import { now } from "../../core/params";
-import { type Moment, moment } from "./attention";
+import type { Moment } from "./attention";
 import { advance, isEnded, type Progress, withHistory } from "./progress";
 
 export interface Task {
@@ -126,16 +126,6 @@ export const forgetEnded = (): void =>
       [...tasks].filter(([, { status }]) => !isEnded(status.state) || status.failedItems > 0),
     ),
   }));
-
-export async function startOperation(operation: Operation, since = moment()): Promise<TaskId> {
-  const { task } = await call("ops.start", { operation, origin: { kind: "user" } });
-  return adopt(task, since);
-}
-
-export function adopt(task: TaskId, since: Moment): TaskId {
-  useTasks.setState(({ own }) => ({ own: new Map(own).set(task, since) }));
-  return task;
-}
 
 /** The last status of an operation, once it has ended; again after `before` when it is given. */
 export function whenEnded(task: TaskId, before?: OperationStatus): Promise<OperationStatus> {

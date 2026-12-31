@@ -1,10 +1,12 @@
 // The panel on the right of a page: where it stands, how it opens and closes, and that nothing
 // in it or beside it is cut off.
 import { expect, type Locator, type Page, test } from "@playwright/test";
+import { allRead } from "./host";
 
 const open = async (page: Page, kind: string, width: number, height: number, state = "") => {
   await page.setViewportSize({ width, height });
   await page.goto(`/?${new URLSearchParams({ page: kind, lang: "en", theme: "light", state })}`);
+  await allRead(page);
   await expect(page.getByRole("grid")).toBeVisible();
 };
 const panel = (page: Page) => page.locator("aside");

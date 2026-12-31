@@ -1,42 +1,25 @@
-import { Check, CursorText, X } from "@phosphor-icons/react";
 import { defineFeature } from "../../core/feature";
-import { hasGoneOn, moment } from "../operations/attention";
-import { canWrite, countSelected, selectedItems, watch } from "../operations/selected";
-import { openBatchRename, useShown } from "./batch-rename";
-import type { RenameItem } from "./session";
+import { laterIcons, laterRun } from "../../core/later";
+import { canWrite, countSelected, watch } from "../operations/selected";
+import { isShown, useShown } from "./shown";
 
-const isShown = () => useShown.getState().page !== null;
-
-async function openForSelected(): Promise<void> {
-  const since = moment();
-  const items = (await selectedItems()).map(
-    ({ path, name, kind, modifiedMs }): RenameItem => ({
-      // The numbers of the entries end with the list, which the new page replaces.
-      item: { kind: "path", path },
-      path,
-      name,
-      kind,
-      modifiedMs,
-    }),
-  );
-  if (items.length > 0 && !hasGoneOn(since) && !isShown()) openBatchRename(items);
-}
+const icon = laterIcons(() => import("./icons"));
 
 export default defineFeature({
   id: "rename",
   commands: [
     {
       id: "rename.open",
-      icon: CursorText,
+      icon: icon("CursorText"),
       within: "noText",
       shortcuts: ["F2"],
       watch: [...watch, useShown],
       enabled: () => !isShown() && canWrite() && countSelected() > 1,
-      run: openForSelected,
+      run: laterRun(() => import("./batch-rename").then((m) => m.openForSelected)),
     },
     {
       id: "rename.apply",
-      icon: Check,
+      icon: icon("Check"),
       shortcuts: ["Ctrl+Enter"],
       watch: [useShown],
       enabled: isShown,
@@ -44,7 +27,7 @@ export default defineFeature({
     },
     {
       id: "rename.close",
-      icon: X,
+      icon: icon("X"),
       shortcuts: ["Esc"],
       watch: [useShown],
       enabled: isShown,

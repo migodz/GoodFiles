@@ -1,21 +1,16 @@
-import { ArrowSquareOut, Copy, FolderOpen, LinkSimple, Plus, Tag, X } from "@phosphor-icons/react";
 import { type CommandSpec, defineFeature } from "../../core/feature";
+import { later, laterIcons, laterRun } from "../../core/later";
 import { navigate, useNavigation } from "../../core/navigation";
 import { followTags } from "../../core/tags";
 import { countSelected, watch } from "../operations/selected";
-import {
-  copyFiles,
-  copyPaths,
-  countSelected as countTagged,
-  openLocation,
-  openSelected,
-  removeTag,
-  useTagItems,
-} from "./items/store";
-import { TagPage } from "./items/tag-page";
-import { askForNewTag } from "./new-tag-dialog";
-import { OpenedTagMenu, openTagMenu } from "./tag-menu";
-import { TagsPage } from "./tags-page";
+import { countSelected as countTagged, useTagItems } from "./items/state";
+import { Overlay } from "./overlay";
+
+const icon = laterIcons(() => import("./icons"));
+
+const items = () => import("./items/store");
+const TagPage = later(() => import("./items/tag-page").then((m) => m.TagPage));
+const TagsPage = later(() => import("./tags-page").then((m) => m.TagsPage));
 
 /** For what is selected among the items of a tag. */
 const forItems = (
@@ -31,30 +26,50 @@ const forItems = (
 export default defineFeature({
   id: "tags",
   setup: followTags,
-  slots: { overlay: OpenedTagMenu },
+  slots: { overlay: Overlay },
   pages: { tag: TagPage, tags: TagsPage },
   commands: [
-    { id: "tags.manage", icon: Tag, run: () => navigate.to({ kind: "tags" }) },
+    { id: "tags.manage", icon: icon("Tag"), run: () => navigate.to({ kind: "tags" }) },
     {
       id: "tags.assign",
-      icon: Tag,
+      icon: icon("Tag"),
       watch: [...watch, useTagItems],
       enabled: () => countSelected() > 0 || countTagged() > 0,
-      run: openTagMenu,
+      run: laterRun(() => import("./tag-menu").then((m) => m.openTagMenu)),
     },
     ...forItems([
-      { id: "tags.openItem", icon: ArrowSquareOut, run: openSelected },
-      { id: "tags.openLocation", icon: FolderOpen, run: openLocation },
-      { id: "tags.copy", icon: Copy, shortcuts: ["Ctrl+C"], run: copyFiles },
-      { id: "tags.copyPath", icon: LinkSimple, shortcuts: ["Ctrl+Shift+C"], run: copyPaths },
-      { id: "tags.removeThis", icon: X, run: removeTag },
+      {
+        id: "tags.openItem",
+        icon: icon("ArrowSquareOut"),
+        run: laterRun(() => items().then((m) => m.openSelected)),
+      },
+      {
+        id: "tags.openLocation",
+        icon: icon("FolderOpen"),
+        run: laterRun(() => items().then((m) => m.openLocation)),
+      },
+      {
+        id: "tags.copy",
+        icon: icon("Copy"),
+        shortcuts: ["Ctrl+C"],
+        run: laterRun(() => items().then((m) => m.copyFiles)),
+      },
+      {
+        id: "tags.copyPath",
+        icon: icon("LinkSimple"),
+        shortcuts: ["Ctrl+Shift+C"],
+        run: laterRun(() => items().then((m) => m.copyPaths)),
+      },
+      {
+        id: "tags.removeThis",
+        icon: icon("X"),
+        run: laterRun(() => items().then((m) => m.removeTag)),
+      },
     ]),
     {
       id: "tags.new",
-      icon: Plus,
-      run: async () => {
-        await askForNewTag();
-      },
+      icon: icon("Plus"),
+      run: laterRun(() => import("./new-tag-dialog").then((m) => m.createNewTag)),
     },
   ],
 });

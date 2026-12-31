@@ -27,8 +27,9 @@ import { Page } from "../../operations/page";
 import { mergedInto } from "../store";
 import { useLoadedTags } from "../use-loaded-tags";
 import { ItemGrid } from "./item-grid";
-import { DEFAULT_VIEW, type Sort } from "./layout";
-import { changeView, followItems, reload, useTagItems } from "./store";
+import type { Sort } from "./layout";
+import { DEFAULT_VIEW, useTagItems } from "./state";
+import { changeView, followItems, reload } from "./store";
 import css from "./tag-page.module.css";
 
 export function TagPage({ place }: { place: { tag: string } }) {

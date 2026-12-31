@@ -1,20 +1,14 @@
-import { ArrowUUpLeft, CheckSquare, FolderSimple, Info, Trash, X } from "@phosphor-icons/react";
 import { defineFeature } from "../../core/feature";
+import { later, laterIcons, laterRun } from "../../core/later";
 import { activeTab, placeOf, useNavigation } from "../../core/navigation";
 import { useTasks } from "../operations/tasks";
-import { emptyBin, purgeSelected } from "./purge";
-import { RecyclePage } from "./recycle-page";
-import {
-  clearSelection,
-  isReturning,
-  openSelected,
-  restoreAll,
-  restoreSelected,
-  restoreTo,
-  selectAll,
-  usageOf,
-  useBin,
-} from "./store";
+import { clearSelection, isReturning, selectAll, usageOf, useBin } from "./state";
+
+const icon = laterIcons(() => import("./icons"));
+
+const RecyclePage = later(() => import("./recycle-page").then((m) => m.RecyclePage));
+const restoring = () => import("./restore");
+const purging = () => import("./purge");
 
 const isOpen = () => placeOf(activeTab()).kind === "recycleBin";
 const hasSelection = () => isOpen() && useBin.getState().selection.size > 0;
@@ -30,51 +24,51 @@ export default defineFeature({
   commands: [
     {
       id: "recycle-bin.restore",
-      icon: ArrowUUpLeft,
+      icon: icon("ArrowUUpLeft"),
       watch,
       enabled: hasSelection,
-      run: restoreSelected,
+      run: laterRun(() => restoring().then((m) => m.restoreSelected)),
     },
     {
       id: "recycle-bin.restoreTo",
-      icon: FolderSimple,
+      icon: icon("FolderSimple"),
       watch,
       enabled: hasSelection,
-      run: restoreTo,
+      run: laterRun(() => restoring().then((m) => m.restoreTo)),
     },
     {
       id: "recycle-bin.restoreAll",
-      icon: ArrowUUpLeft,
+      icon: icon("ArrowUUpLeft"),
       watch,
       enabled: canRestoreAll,
-      run: restoreAll,
+      run: laterRun(() => restoring().then((m) => m.restoreAll)),
     },
     {
       id: "recycle-bin.deletePermanently",
-      icon: Trash,
+      icon: icon("Trash"),
       shortcuts: ["Delete", "Ctrl+D", "Shift+Delete"],
       watch,
       enabled: hasSelection,
-      run: purgeSelected,
+      run: laterRun(() => purging().then((m) => m.purgeSelected)),
     },
     {
       id: "recycle-bin.empty",
-      icon: Trash,
+      icon: icon("Trash"),
       watch: [...watch, useTasks],
       enabled: () => canRestoreAll() && !isReturning(),
-      run: emptyBin,
+      run: laterRun(() => purging().then((m) => m.emptyBin)),
     },
     {
       id: "recycle-bin.properties",
-      icon: Info,
+      icon: icon("Info"),
       shortcuts: ["Alt+Enter"],
       watch,
       enabled: hasSelection,
-      run: openSelected,
+      run: laterRun(() => restoring().then((m) => m.openSelected)),
     },
     {
       id: "recycle-bin.selectAll",
-      icon: CheckSquare,
+      icon: icon("CheckSquare"),
       shortcuts: ["Ctrl+A"],
       watch,
       enabled: () => isOpen() && useBin.getState().items.length > 0,
@@ -82,7 +76,7 @@ export default defineFeature({
     },
     {
       id: "recycle-bin.clearSelection",
-      icon: X,
+      icon: icon("X"),
       shortcuts: ["Esc"],
       watch,
       enabled: hasSelection,

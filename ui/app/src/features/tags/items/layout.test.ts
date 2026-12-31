@@ -1,15 +1,6 @@
 import { expect, test } from "vitest";
-import {
-  below,
-  DEFAULT_VIEW,
-  groupsOf,
-  heightOf,
-  itemOf,
-  lineAt,
-  linesOf,
-  tilesFor,
-  viewOf,
-} from "./layout";
+import { below, groupsOf, heightOf, itemOf, lineAt, linesOf, tilesFor, viewOf } from "./layout";
+import { DEFAULT_VIEW } from "./state";
 
 const item = (path: string, modifiedMs: number) =>
   itemOf({ path, state: "present", kind: "image", size: 1, modifiedMs });

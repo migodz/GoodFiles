@@ -1,11 +1,12 @@
 import type { OperationStatus } from "@goodfiles/contracts";
 import { expect, type Page, test } from "@playwright/test";
 import { sampleStatus } from "../src/features/operations/sample";
-import { hostSays, sentTo } from "./host";
+import { allRead, hostSays, sentTo } from "./host";
 
 const open = async (page: Page, state = "") => {
   const query = new URLSearchParams({ page: "transfers", state, lang: "zh-CN", theme: "light" });
   await page.goto(`/?${query}`);
+  await allRead(page);
   await expect(page.getByRole("heading", { name: "传输", exact: true })).toBeVisible();
 };
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });

@@ -1,7 +1,9 @@
 import { expect, type Page, test } from "@playwright/test";
+import { allRead } from "./host";
 
 const open = async (page: Page, more = "&state=tag") => {
   await page.goto(`/?page=tag&tag=review&lang=en&now=2026-12-30T10:20${more}`);
+  await allRead(page);
   await expect(list(page)).toBeFocused();
 };
 const list = (page: Page) => page.getByRole("listbox", { name: "Items with this tag" });
@@ -90,6 +92,7 @@ test("what is not connected stays, and says why it cannot be opened", async ({ p
 
 test("a tag without items leads to the other tags", async ({ page }) => {
   await page.goto("/?page=tag&tag=again&lang=en");
+  await allRead(page);
   await expect(page.getByText("No items have this tag")).toBeVisible();
   await page.getByRole("button", { name: "Manage tags" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Manage tags" })).toBeVisible();
@@ -97,6 +100,7 @@ test("a tag without items leads to the other tags", async ({ page }) => {
 
 test("a tag that does not exist any more leaves its page", async ({ page }) => {
   await page.goto("/?page=tag&tag=gone&lang=en");
+  await allRead(page);
   await expect(page.getByRole("heading", { level: 1, name: "Manage tags" })).toBeVisible();
 });
 
@@ -114,6 +118,7 @@ test("only what can be seen of 10,000 items is drawn", async ({ page }) => {
 
 test("a tag page says when the tags cannot be read, and tries again", async ({ page }) => {
   await page.goto("/?page=tag&tag=review&lang=en&state=tags-failed");
+  await allRead(page);
   await expect(page.getByRole("alert")).toBeVisible();
   await page.getByRole("button", { name: "Retry" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "待审核" })).toBeVisible();

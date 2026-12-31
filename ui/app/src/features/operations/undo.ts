@@ -2,9 +2,10 @@ import type { OperationStatus, TaskParams } from "@goodfiles/contracts";
 import { call, HostError } from "../../core/bridge";
 import { type Notice, notify, showError } from "../../core/notice";
 import { moment } from "./attention";
-import { noticeId } from "./progress-notice";
+import { noticeId } from "./notice-id";
 import { reversedText } from "./results";
-import { adopt, whenEnded } from "./tasks";
+import { adopt } from "./start";
+import { whenEnded } from "./tasks";
 
 /** Undoes or repeats the latest change, and says so when that is not possible. */
 export async function reverse(method: "ops.undo" | "ops.redo"): Promise<void> {

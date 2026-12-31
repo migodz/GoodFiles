@@ -1,6 +1,6 @@
 import { expect, type Page, test } from "@playwright/test";
 import { sampleStatus } from "../src/features/operations/sample";
-import { hostSays, sentTo, started } from "./host";
+import { allRead, hostSays, sentTo, started } from "./host";
 
 const undoing = sampleStatus({
   task: 900,
@@ -9,6 +9,7 @@ const undoing = sampleStatus({
 });
 const open = async (page: Page, state = "none", more = "") => {
   await page.goto(`/?page=recycleBin&state=${state}&lang=en&now=2026-12-30T10:20${more}`);
+  await allRead(page);
   await expect(page.getByRole("grid")).toBeVisible();
 };
 const row = (page: Page, name: string) => page.getByRole("row").filter({ hasText: name });

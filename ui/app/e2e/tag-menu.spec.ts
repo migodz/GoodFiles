@@ -1,9 +1,10 @@
 import { expect, type Page, test } from "@playwright/test";
 
-import { sentTo } from "./host";
+import { allRead, sentTo } from "./host";
 
 const open = async (page: Page) => {
   await page.goto("/?lang=en&now=2026-12-30T10:20&state=plain");
+  await allRead(page);
   await expect(row(page, "画册版式 V3")).toBeVisible();
 };
 const row = (page: Page, name: string) => page.getByRole("row").filter({ hasText: name }).first();
@@ -99,6 +100,7 @@ test("a new tag is created by its name and given at once", async ({ page }) => {
 test("in a library, the tag goes to where the file really is", async ({ page }) => {
   const path = encodeURIComponent("::{031E4825-7B94-4DC3-B131-E946B44C8DD5}\\Documents.library-ms");
   await page.goto(`/?page=folder&path=${path}&lang=en&now=2026-12-30T10:20`);
+  await allRead(page);
   await page.getByRole("row").filter({ hasText: "拍摄脚本" }).click({ button: "right" });
   await page.getByRole("menuitem", { name: "Tags" }).click();
   await page.getByRole("option", { name: "印刷" }).click();
@@ -111,6 +113,7 @@ test("Enter twice in quick succession creates one tag", async ({ page }) => {
   await page.goto(
     `/?page=folder&path=${encodeURIComponent("D:\\工作")}&lang=en&now=2026-12-30T10:20`,
   );
+  await allRead(page);
   await page.getByRole("row").filter({ hasText: "拍摄脚本" }).click({ button: "right" });
   await page.getByRole("menuitem", { name: "Tags" }).click();
   await page.getByRole("combobox").fill("客户确认");

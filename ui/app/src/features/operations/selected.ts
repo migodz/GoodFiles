@@ -127,3 +127,10 @@ const NO_KINDS: ReadonlySet<FileKind> = new Set();
  */
 export const isTaken = (name: string): boolean =>
   !openedFolder()?.isVirtual && useFolder.getState().listing?.has(name) === true;
+
+/** Whether everything that is selected is of these kinds. */
+export const areOnly = (...kinds: FileKind[]) => {
+  const found = selectedKinds();
+  return found.size > 0 && [...found].every((kind) => kinds.includes(kind));
+};
+export const isSingle = (...kinds: FileKind[]) => countSelected() === 1 && areOnly(...kinds);

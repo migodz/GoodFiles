@@ -3,17 +3,9 @@ import { beforeEach, expect, test, vi } from "vitest";
 import { connect } from "../../core/bridge";
 import { sampleFailures, sampleStatus } from "../operations/sample";
 import { followTasks, useTasks } from "../operations/tasks";
-import {
-  chooseDrive,
-  followBin,
-  nearlyFull,
-  restore,
-  select,
-  selectedOf,
-  sortBy,
-  usageOf,
-  useBin,
-} from "./store";
+import { restore } from "./restore";
+import { selectedOf, usageOf, useBin } from "./state";
+import { chooseDrive, followBin, nearlyFull, select, sortBy } from "./store";
 
 // Nothing has the keyboard.
 vi.stubGlobal("document", { activeElement: null });

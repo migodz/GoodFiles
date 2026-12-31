@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { sentTo, started } from "./host";
+import { allRead, sentTo, started } from "./host";
 
 const open = async (page: Page, state = "rename", rows = 0) => {
   const query = new URLSearchParams({
@@ -11,6 +11,7 @@ const open = async (page: Page, state = "rename", rows = 0) => {
     ...(rows && { rows: String(rows) }),
   });
   await page.goto(`/?${query}`);
+  await allRead(page);
   await expect(page.getByRole("listbox")).toBeVisible();
 };
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
@@ -208,6 +209,7 @@ test("names that could not be checked are checked again before they are applied"
 
 test("items of a library are renamed where they are", async ({ page }) => {
   await page.goto(`/?lang=zh-CN&page=folder&path=${encodeURIComponent("::{library}")}`);
+  await allRead(page);
   await page.getByRole("row").filter({ hasText: "图片清单" }).click();
   await page.keyboard.press("Shift+ArrowDown");
   await page.keyboard.press("F2");

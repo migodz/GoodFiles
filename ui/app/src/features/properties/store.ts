@@ -27,6 +27,7 @@ import {
   selectedRefs,
 } from "../operations/selected";
 import { cancelTask } from "../operations/tasks";
+import { useAskedFor } from "./asked";
 import { clearChecksums } from "./checksums";
 import { blankIn, changesOf, detailsOf, type Values, valuesOf } from "./model";
 
@@ -168,6 +169,7 @@ export async function openProperties(tab: Tab = "general"): Promise<void> {
 
 export function showProperties(subject: Subject, tab: Tab = "general"): void {
   const before = valuesOf(subject.name, null, []);
+  useAskedFor.setState({ once: true });
   setState(({ session }) => ({
     open: true,
     session: session + 1,

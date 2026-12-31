@@ -1,51 +1,14 @@
-// The items of the tag on screen, and what is selected among them.
+// Reads the items of the tag on screen, and does what its commands say.
 import type { ItemRecord } from "@goodfiles/contracts";
-import { create } from "zustand";
 import { call, HostError, on } from "../../../core/bridge";
-import { activeTab, navigate, placeOf } from "../../../core/navigation";
+import { navigate } from "../../../core/navigation";
 import { notify, showError } from "../../../core/notice";
 import { useTags } from "../../../core/tags";
 import { selectWhenListed } from "../../operations/perform";
 import { assign } from "../assigned";
-import {
-  DEFAULT_VIEW,
-  type Group,
-  groupsOf,
-  itemOf,
-  type TagItem,
-  type TagView,
-  viewOf,
-} from "./layout";
+import { groupsOf, itemOf, type TagItem, type TagView, viewOf } from "./layout";
+import { NOTHING, selectedItems, useTagItems } from "./state";
 
-interface Shown {
-  tag: string | null;
-  /** False until there is something to show. */
-  loaded: boolean;
-  error: HostError | null;
-  view: TagView;
-  groups: readonly Group[];
-  /** In the order on screen. */
-  items: readonly TagItem[];
-  /** Paths. */
-  selection: ReadonlySet<string>;
-  /** Where the keyboard is, and where a range begins. */
-  current: number;
-  anchor: number;
-}
-
-const NOTHING: Shown = {
-  tag: null,
-  loaded: false,
-  error: null,
-  view: DEFAULT_VIEW,
-  groups: [],
-  items: [],
-  selection: new Set(),
-  current: 0,
-  anchor: 0,
-};
-
-export const useTagItems = create<Shown>(() => NOTHING);
 const { getState, setState } = useTagItems;
 
 /** Selection and keyboard stay with the same items. */
@@ -153,14 +116,6 @@ export function select(index: number, how: SelectHow): void {
 export const selectAll = (): void =>
   setState(({ items }) => ({ selection: new Set(items.map(({ path }) => path)) }));
 export const clearSelection = (): void => setState({ selection: new Set() });
-
-const isOpen = (): boolean => placeOf(activeTab()).kind === "tag";
-export const countSelected = (): number => (isOpen() ? getState().selection.size : 0);
-/** In the order on screen. */
-export const selectedItems = (): TagItem[] => {
-  const { items, selection } = getState();
-  return isOpen() ? items.filter(({ path }) => selection.has(path)) : [];
-};
 
 export async function openSelected(): Promise<void> {
   const items = selectedItems();

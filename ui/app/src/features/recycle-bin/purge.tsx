@@ -10,7 +10,8 @@ import { DeleteDialog, type Doomed } from "../operations/delete-dialog";
 import { perform } from "../operations/perform";
 import { useDriveName } from "./drive-cards";
 import css from "./purge.module.css";
-import { isReturning, picturedOf, scopeOf, selectedOf, usageOf, useBin } from "./store";
+import { isReturning, selectedOf, usageOf, useBin } from "./state";
+import { picturedOf, scopeOf } from "./store";
 
 const pathRef = (path: string): ItemRef => ({ kind: "path", path });
 

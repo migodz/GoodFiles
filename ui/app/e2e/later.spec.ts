@@ -64,3 +64,27 @@ test("a part that cannot be read is reported, and read again the next time", asy
   await end(page, true);
   await expect(page.getByRole("note")).toBeVisible();
 });
+
+test("nothing else can be selected or started while a command is read", async ({ page }) => {
+  await page.getByRole("textbox", { name: "Add" }).focus();
+  await page.keyboard.press("a");
+  await page.keyboard.press("b");
+  await page.getByRole("button", { name: "Press" }).click();
+  await end(page, true);
+  await expect(page).toHaveTitle(/a$/);
+  await expect(page.getByRole("status")).toHaveText("0");
+  await page.getByRole("button", { name: "Press" }).click();
+  await expect(page.getByRole("status")).toHaveText("1");
+});
+
+test("a command that cannot be read is reported, and read again the next time", async ({
+  page,
+}) => {
+  await page.getByRole("textbox", { name: "Add" }).focus();
+  await page.keyboard.press("a");
+  await end(page, false);
+  await expect(page.getByRole("alert")).toBeVisible();
+  await page.keyboard.press("b");
+  await end(page, true);
+  await expect(page).toHaveTitle(/b$/);
+});

@@ -5,7 +5,7 @@ import { now, startParams } from "../../core/params";
 import { effects } from "../operations/mock";
 import { samplePictures } from "../operations/mock-pictures";
 import { emptyBin } from "./purge";
-import { useBin } from "./store";
+import { useBin } from "./state";
 
 const KB = 1024;
 const MB = 1024 * KB;

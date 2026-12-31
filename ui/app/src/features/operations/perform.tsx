@@ -9,11 +9,12 @@ import { useFolder } from "../folder/store";
 import { ask } from "./ask";
 import { hasGoneOn, type Moment, moment } from "./attention";
 import { ElevateDialog } from "./confirm-dialog";
+import { noticeId } from "./notice-id";
 import { parentPath } from "./paths";
-import { noticeId } from "./progress-notice";
 import { doneText, type Ended, failureNotice } from "./results";
 import { openedFolder } from "./selected";
-import { startOperation, whenEnded } from "./tasks";
+import { startOperation } from "./start";
+import { whenEnded } from "./tasks";
 import { undoable } from "./undo";
 
 export interface Outcome extends Ended {

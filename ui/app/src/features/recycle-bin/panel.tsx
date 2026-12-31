@@ -23,7 +23,8 @@ import { Paper, useDimensions } from "../operations/pictures";
 import { closePanel } from "../operations/side-panel";
 import { useTypeName } from "../operations/type-name";
 import css from "./panel.module.css";
-import { picturedOf, selectedOf, usageOf, useBin } from "./store";
+import { selectedOf, usageOf, useBin } from "./state";
+import { picturedOf } from "./store";
 import { useSummary } from "./summary";
 
 /** Beside the list, about what is selected. */
@@ -59,7 +60,7 @@ export function Panel() {
         </MenuButton>
       </div>
       <div className={css.well}>
-        {items.length === 0 && <Trash size={64} weight="thin" aria-hidden />}
+        {items.length === 0 && <Trash size={48} aria-hidden />}
         {items.length === 1 && first && <Single item={first} />}
         {items.length > 1 && <Stack items={items.slice(0, 3)} />}
       </div>

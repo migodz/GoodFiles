@@ -27,6 +27,7 @@ import {
 } from "./mock-transfers";
 import { isEnded } from "./progress";
 import { sampleStatus } from "./sample";
+import { useTasks } from "./tasks";
 
 /** Sample data of other features changes with an operation. Returns what it changed. */
 export type Effect = (
@@ -43,7 +44,14 @@ if (startParams.place?.kind === "transfers") {
 let records = sampleRecords(startParams.state);
 let lastTask = 100;
 openSampleMenu(startParams.state);
-if (startParams.state?.startsWith("conflict") && tasks.has(3)) reviewConflicts(3);
+if (startParams.state?.startsWith("conflict") && tasks.has(3)) {
+  // As soon as the interface knows of it.
+  const stop = useTasks.subscribe(({ loaded }) => {
+    if (!loaded) return;
+    stop();
+    reviewConflicts(3);
+  });
+}
 let clipboard: ClipboardFiles = { paths: [], effect: "copy", version: 0, content: "text" };
 let limit: number | null = null;
 

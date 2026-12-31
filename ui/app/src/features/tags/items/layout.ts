@@ -1,6 +1,7 @@
 // Where the items of a tag are drawn, without anything of the page.
 import type { ItemDetails } from "@goodfiles/contracts";
 import { parentPath } from "../../operations/paths";
+import { DEFAULT_VIEW } from "./state";
 
 export type Sort = "name" | "modified" | "size";
 
@@ -13,14 +14,6 @@ export interface TagView {
   /** 0 to 4. */
   size: number;
 }
-
-export const DEFAULT_VIEW: TagView = {
-  mode: "gallery",
-  sort: "modified",
-  descending: true,
-  byFolder: true,
-  size: 2,
-};
 
 /** What was remembered can be of another version. */
 export function viewOf(kept: unknown): TagView {

@@ -24,7 +24,8 @@ import { BinList } from "./bin-list";
 import { DriveCards } from "./drive-cards";
 import { Panel } from "./panel";
 import css from "./recycle-page.module.css";
-import { followBin, nearlyFull, reload, sortBy, usageOf, useBin } from "./store";
+import { usageOf, useBin } from "./state";
+import { followBin, nearlyFull, reload, sortBy } from "./store";
 
 export function RecyclePage() {
   const { t, bytes } = useText();

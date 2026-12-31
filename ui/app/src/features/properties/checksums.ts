@@ -2,7 +2,8 @@
 import type { ChecksumAlgorithm, ItemRef, TaskId } from "@goodfiles/contracts";
 import { create } from "zustand";
 import { HostError, on } from "../../core/bridge";
-import { cancelTask, startOperation, useTasks, whenEnded } from "../operations/tasks";
+import { startOperation } from "../operations/start";
+import { cancelTask, useTasks, whenEnded } from "../operations/tasks";
 
 export const ALGORITHMS: readonly { id: ChecksumAlgorithm; label: string }[] = [
   { id: "md5", label: "MD5" },

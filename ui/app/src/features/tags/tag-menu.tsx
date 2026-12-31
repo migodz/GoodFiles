@@ -1,10 +1,10 @@
 // The tags of items, beside the button that opened them, or where a command was started.
 import { type Anchor, Popover } from "@goodfiles/kit";
-import { create } from "zustand";
 import { useText } from "../../core/environment";
 import { placeOfCurrent } from "../operations/place";
 import { selectedPaths } from "../operations/selected";
-import { countSelected as countTagged, selectedItems } from "./items/store";
+import { countSelected as countTagged, selectedItems } from "./items/state";
+import { useOpened } from "./opened";
 import { TagPicker } from "./tag-picker";
 
 interface Props {
@@ -22,12 +22,6 @@ export function TagMenu({ paths, anchor, align = "start", onClose }: Props) {
     </Popover>
   );
 }
-
-interface Opened extends Pick<Props, "paths" | "anchor"> {
-  /** Another one for each time. */
-  count: number;
-}
-const useOpened = create<{ opened: Opened | null }>(() => ({ opened: null }));
 
 /** For what is selected in the folder, or among the items of a tag. */
 export async function openTagMenu(): Promise<void> {

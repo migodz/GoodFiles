@@ -1,11 +1,12 @@
 // Tells about longer operations of this window: how far they are, and in the background, when
 // they have ended.
 import type { OperationStatus, TaskId } from "@goodfiles/contracts";
-import { call, on } from "../../core/bridge";
+import { call } from "../../core/bridge";
 import { useEnvironment } from "../../core/environment";
 import { activeTab, navigate, placeOf, useNavigation } from "../../core/navigation";
 import { closeNotice, notify, useNotices } from "../../core/notice";
 import { useSettings } from "../../core/settings";
+import { noticeId } from "./notice-id";
 import { isEnded, percentOf } from "./progress";
 import { transferText, workingText } from "./results";
 import { type Task, useTasks } from "./tasks";
@@ -14,10 +15,6 @@ import { type Task, useTasks } from "./tasks";
 const LONG_MS = 2000;
 /** The first estimates are often far off. */
 const TRUSTED_AFTER_MS = 500;
-
-const PREFIX = "transfer-";
-/** All notices about one operation take the same place. */
-export const noticeId = (task: TaskId): string => `${PREFIX}${task}`;
 
 /** An operation of this window. */
 interface Followed {
@@ -117,10 +114,9 @@ function look(): void {
   }
 }
 
+/** From now on. */
 export function tellProgress(): void {
   useTasks.subscribe(look);
   useNavigation.subscribe(look);
-  on("shell.notificationActivated", ({ id }) => {
-    if (id.startsWith(PREFIX)) navigate.to({ kind: "transfers" });
-  });
+  look();
 }

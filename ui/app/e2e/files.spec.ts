@@ -1,8 +1,10 @@
 import { expect, type Page, test } from "@playwright/test";
+import { allRead } from "./host";
 
 const open = async (page: Page, more = "") => {
   const folder = encodeURIComponent("D:\\工作\\秋季画册项目");
   await page.goto(`/?page=folder&path=${folder}&lang=en&now=2026-12-30T10:20${more}`);
+  await allRead(page);
   await expect(page.getByRole("grid")).toBeVisible();
 };
 const row = (page: Page, name: string) => page.getByRole("row").filter({ hasText: name });

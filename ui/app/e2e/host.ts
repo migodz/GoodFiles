@@ -31,3 +31,19 @@ export const hostSays = <E extends keyof Events>(
       ),
     [event, data] as const,
   );
+
+/**
+ * Once the parts of the interface that follow after the start are there. What is pressed before
+ * that is held back, see core/later.tsx, and tests press keys faster than anybody.
+ */
+export const allRead = async (page: Page): Promise<void> => {
+  await page.waitForFunction(() => {
+    const { sentToHost } = globalThis as unknown as {
+      sentToHost?: { method: string; params: { marks?: { name: string }[] } }[];
+    };
+    const told = sentToHost?.flatMap(({ params }) => params?.marks ?? []) ?? [];
+    return [...performance.getEntriesByType("mark"), ...told].some(
+      ({ name }) => name === "read-ahead",
+    );
+  });
+};

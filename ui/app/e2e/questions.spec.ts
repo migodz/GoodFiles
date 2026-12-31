@@ -1,10 +1,11 @@
 import { expect, type Page, test } from "@playwright/test";
-import { sentTo } from "./host";
+import { allRead, sentTo } from "./host";
 
 const FOLDER = "D:\\工作\\秋季画册项目";
 const NETWORK = "\\\\nas\\studio\\画册备份";
 const open = async (page: Page, query: string) => {
   await page.goto(`/?lang=en&now=2026-12-30T10:20&${query}`);
+  await allRead(page);
 };
 const openFolder = async (page: Page, state = "", path = FOLDER) => {
   await open(page, `page=folder&path=${encodeURIComponent(path)}&state=${state}`);

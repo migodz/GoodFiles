@@ -5,7 +5,8 @@ import type { KeyboardEvent } from "react";
 import { useText } from "../../core/environment";
 import { useLocations } from "../../core/locations";
 import css from "./drive-cards.module.css";
-import { chooseDrive, nearlyFull, usageOf } from "./store";
+import { usageOf } from "./state";
+import { chooseDrive, nearlyFull } from "./store";
 
 /** `System (C:)`, also for a drive that has just been removed. */
 export function useDriveName(): (drive: string) => string {

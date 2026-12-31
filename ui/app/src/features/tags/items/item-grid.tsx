@@ -38,6 +38,7 @@ import {
   widthOf,
 } from "./layout";
 import { Lines } from "./lines";
+import { selectedItems, useTagItems } from "./state";
 import {
   changeView,
   clearSelection,
@@ -45,8 +46,6 @@ import {
   type SelectHow,
   select,
   selectAll,
-  selectedItems,
-  useTagItems,
 } from "./store";
 
 const low = matchMedia(`(max-height: ${tokens.layout.compactHeight - 1}px)`);

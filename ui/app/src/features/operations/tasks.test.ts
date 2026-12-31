@@ -2,14 +2,8 @@ import type { OperationState } from "@goodfiles/contracts";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { connect } from "../../core/bridge";
 import { sampleStatus } from "./sample";
-import {
-  followTasks,
-  loadTasks,
-  receiveStatus,
-  startOperation,
-  useTasks,
-  whenEnded,
-} from "./tasks";
+import { startOperation } from "./start";
+import { followTasks, loadTasks, receiveStatus, useTasks, whenEnded } from "./tasks";
 
 // Nothing has the keyboard.
 vi.stubGlobal("document", { activeElement: null });

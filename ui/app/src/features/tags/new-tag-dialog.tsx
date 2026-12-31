@@ -15,6 +15,10 @@ import { createTag } from "./store";
 export const askForNewTag = (): Promise<boolean | null> =>
   ask((asking) => <NewTagDialog asking={asking} />, moment());
 
+export async function createNewTag(): Promise<void> {
+  await askForNewTag();
+}
+
 function NewTagDialog({ asking: { open, answer } }: { asking: Asking }) {
   const { t } = useText();
   const tags = useTags((state) => state.tags);

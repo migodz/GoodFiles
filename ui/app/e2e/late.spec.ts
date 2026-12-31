@@ -1,13 +1,14 @@
 // The host answers late, and the reader has gone on to something else: nothing opens under their
 // hands, takes their keys, or changes what they have selected.
 import { expect, type Page, test } from "@playwright/test";
-import { sentTo, started } from "./host";
+import { allRead, sentTo, started } from "./host";
 
 const FOLDER = "D:\\工作\\秋季画册项目";
 const openFolder = async (page: Page, slow: string, state = "", fails = "") => {
   const place = { page: "folder", path: FOLDER, lang: "en" };
   const query = new URLSearchParams({ ...place, state, slow, fails });
   await page.goto(`/?${query}`);
+  await allRead(page);
   await expect(page.getByRole("grid")).toBeVisible();
 };
 const row = (page: Page, name: string) => page.getByRole("row").filter({ hasText: name });

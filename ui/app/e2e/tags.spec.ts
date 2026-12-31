@@ -1,7 +1,9 @@
 import { expect, type Page, test } from "@playwright/test";
+import { allRead } from "./host";
 
 const open = async (page: Page, more = "") => {
   await page.goto(`/?page=tags&lang=en&now=2026-12-30T10:20${more}`);
+  await allRead(page);
   await expect(page.getByRole("heading", { level: 1, name: "Manage tags" })).toBeVisible();
   if (!more.includes("empty")) await expect(grid(page)).toBeFocused();
 };
