@@ -101,6 +101,7 @@ impl Measure {
             "startToFirstFrameMs": round(self.first_frame),
             "startToFirstPageMs": self.first_page.map(round),
             "start": steps,
+            "slow": self.pictures.iter().enumerate().filter(|(_, p)| p.interval.is_some_and(|i| i > 20.0)).map(|(n, p)| json!([n, p.turns, round(p.interval.unwrap_or_default()), round(p.drawing), round(p.waiting)])).collect::<Vec<_>>(),
             "turns": self.summary(|picture| picture.turns),
             "progress": self.summary(|picture| !picture.turns),
         });
