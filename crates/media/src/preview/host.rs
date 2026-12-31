@@ -155,7 +155,7 @@ fn show(
 
 /// Of a file that this module cannot show.
 fn shown_by_others(path: &Path) -> Preview {
-    if program::shows(path) {
+    if program::may_show(path) {
         Preview::Program
     } else {
         Preview::None
@@ -251,7 +251,7 @@ fn finish(answer: Answer<Shown>, pictures: &Pictures, path: &Path) -> Option<Pre
             cover
                 .iter_mut()
                 .for_each(|cover| locate(&mut cover.url, &address));
-            *program = program::shows(path);
+            *program = program::may_show(path);
         }
         Preview::Image {
             url, width, height, ..
