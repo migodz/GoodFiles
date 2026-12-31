@@ -151,9 +151,15 @@ impl Tags {
         });
     }
 
-    /// Several values of the same tag, as Windows shows them.
-    pub fn set_all(&mut self, tag: Tag, values: &[String]) {
-        self.set(tag, &values.join("; "));
+    /// Several values of the same tag, as Windows shows them. Some files repeat a value.
+    pub fn set_all<'a>(&mut self, tag: Tag, values: impl IntoIterator<Item = &'a str>) {
+        let mut different: Vec<&str> = vec![];
+        for value in values {
+            if !different.contains(&value) {
+                different.push(value);
+            }
+        }
+        self.set(tag, &different.join("; "));
     }
 }
 
