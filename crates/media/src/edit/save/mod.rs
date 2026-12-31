@@ -49,7 +49,7 @@ pub enum Work {
     Apply {
         change: EditChange,
         mode: SaveMode,
-        /// See `EditItem::version`.
+        /// See `EditItem::version` and [`Seen`].
         version: Option<String>,
     },
     Convert {
@@ -59,6 +59,8 @@ pub enum Work {
     },
     Restore {
         as_copy: bool,
+        /// The same. Not looked at for copies, which change nothing.
+        version: Option<String>,
     },
     Undo(Replaced),
 }
@@ -146,8 +148,8 @@ impl<P: Painter> Saver<P> {
                 quality,
                 keep_metadata,
             } => self.convert(path, format, quality, keep_metadata, cancel),
-            Work::Restore { as_copy: false } => self.restore(path, cancel),
-            Work::Restore { as_copy: true } => self.restore_copies(path, cancel),
+            Work::Restore { as_copy: true, .. } => self.restore_copies(path, cancel),
+            Work::Restore { version, .. } => self.restore(path, version.as_deref(), cancel),
             Work::Undo(replaced) => self.undo(replaced, cancel),
         }
     }
@@ -160,11 +162,15 @@ impl<P: Painter> Saver<P> {
         cancel: &CancelToken,
     ) -> Result<Saved, ErrorInfo> {
         let mut file = Target::for_replacing(path)?;
-        check_version(path, version)?;
+        let seen = version.map(Seen::read);
+        check_seen(path, seen.as_ref())?;
         let looked = self.painter.look(&file.path, cancel)?;
         let format = looked.format.filter(|_| looked.replaceable);
         let format = format.ok_or(ErrorCode::Unsupported)?;
         let kept = self.original_of(&mut file, cancel)?;
+        if !matches!(change, EditChange::Turn { .. }) {
+            check_start(seen.as_ref(), kept.as_ref().map(|(kept, _)| kept))?;
+        }
         let before = kept.as_ref().and_then(|(kept, _)| kept.edit.clone());
         let edit = combined(&before.clone().unwrap_or_default(), change);
         if edit == before.clone().unwrap_or_default() {
@@ -211,7 +217,7 @@ impl<P: Painter> Saver<P> {
             height: looked.height,
             previous: kept.map(|(kept, _)| kept.id),
         };
-        let (source, original) = match self.originals.same_as(&part, cancel)? {
+        let (source, original) = match self.originals.same_as(&file.path, &part, cancel)? {
             Some(kept) => (Source::Kept(kept.id), kept.file),
             None => {
                 let path = part.path.clone();
@@ -341,9 +347,18 @@ impl<P: Painter> Saver<P> {
         }
     }
 
-    fn restore(&self, path: &Path, cancel: &CancelToken) -> Result<Saved, ErrorInfo> {
+    fn restore(
+        &self,
+        path: &Path,
+        version: Option<&str>,
+        cancel: &CancelToken,
+    ) -> Result<Saved, ErrorInfo> {
         let mut file = Target::for_replacing(path)?;
-        let Some((kept, contents)) = self.original_of(&mut file, cancel)? else {
+        let seen = version.map(Seen::read);
+        check_seen(path, seen.as_ref())?;
+        let kept = self.original_of(&mut file, cancel)?;
+        check_start(seen.as_ref(), kept.as_ref().map(|(kept, _)| kept))?;
+        let Some((kept, contents)) = kept else {
             return Ok(Saved::default());
         };
         if kept.edit.is_none() {
@@ -440,9 +455,13 @@ impl<P: Painter> Saver<P> {
         cancel: &CancelToken,
     ) -> Result<Saved, ErrorInfo> {
         let mut file = Target::for_reading(path)?;
-        check_version(path, version)?;
+        let seen = version.map(Seen::read);
+        check_seen(path, seen.as_ref())?;
         let looked = self.painter.look(&file.path, cancel)?;
         let (original, kept) = self.original_and_edit(&mut file, cancel)?;
+        if !matches!(change, EditChange::Turn { .. }) {
+            check_start(seen.as_ref(), kept.as_ref())?;
+        }
         let before = kept.as_ref().and_then(|kept| kept.edit.clone());
         let edit = combined(&before.unwrap_or_default(), change);
         let format = format.or(looked.format).unwrap_or(ImageFormat::Jpeg);
@@ -498,7 +517,7 @@ impl<P: Painter> Saver<P> {
             return Ok(Saved::default());
         };
         let mut copies = vec![];
-        for kept in self.originals.chain(latest)? {
+        for kept in self.originals.chain(&file.path, latest)? {
             // The file may have got another name since, but its format is still the same.
             let new = New::Kept(&kept.file, kept.contents);
             let copy = self.place(path, &new, Some(kept.modified), cancel);
@@ -550,13 +569,57 @@ fn check_sound(kept: &Kept, cancel: &CancelToken) -> Result<(), ErrorInfo> {
     }
 }
 
-fn check_version(path: &Path, version: Option<&str>) -> Result<(), ErrorInfo> {
-    let Some(version) = version else {
+/// What `Previewed::version` says about a picture. When an edit starts from the original that
+/// is kept, it names that as well: without it, the same edit would be made of the picture that
+/// has it already.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Seen<'a> {
+    /// See `Found::stamp`.
+    pub stamp: &'a str,
+    pub original: Option<i64>,
+}
+
+impl<'a> Seen<'a> {
+    pub fn write(stamp: &str, original: Option<i64>) -> String {
+        match original {
+            Some(original) => format!("{stamp}-{original}"),
+            None => stamp.to_owned(),
+        }
+    }
+
+    fn read(version: &'a str) -> Self {
+        let parts = version.split_once('-');
+        let both = parts.and_then(|(stamp, original)| Some((stamp, original.parse().ok()?)));
+        match both {
+            Some((stamp, original)) => Self {
+                stamp,
+                original: Some(original),
+            },
+            // One that makes no sense does not fit to any file.
+            None => Self {
+                stamp: version,
+                original: None,
+            },
+        }
+    }
+}
+
+fn check_seen(path: &Path, seen: Option<&Seen>) -> Result<(), ErrorInfo> {
+    let Some(seen) = seen else {
         return Ok(());
     };
-    match location::look(path, &|| {})?.stamp() == version {
+    match location::look(path, &|| {})?.stamp() == seen.stamp {
         true => Ok(()),
         false => Err(ErrorCode::Changed.into()),
+    }
+}
+
+/// Fails with `changed` when the edit that the user has seen starts from something else than
+/// it would now, such as after the originals were cleared.
+fn check_start(seen: Option<&Seen>, kept: Option<&Kept>) -> Result<(), ErrorInfo> {
+    match seen {
+        Some(seen) if seen.original != kept.and_then(Kept::start) => Err(ErrorCode::Changed.into()),
+        _ => Ok(()),
     }
 }
 

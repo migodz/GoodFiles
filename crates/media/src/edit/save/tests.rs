@@ -137,7 +137,13 @@ impl Scratch {
     }
 
     fn restore(&self, path: &Path) -> Result<Saved, ErrorInfo> {
-        self.save(path, &Work::Restore { as_copy: false })
+        self.save(
+            path,
+            &Work::Restore {
+                as_copy: false,
+                version: None,
+            },
+        )
     }
 
     fn edited(&self, path: &Path) -> Option<EditedImage> {
@@ -349,7 +355,10 @@ fn what_another_program_wrote_is_kept_as_well() {
     assert_eq!(scratch.edit_of(&path), Some(brighter()));
     let new = std::fs::read(&path).unwrap();
     assert_eq!(new, made(&scratch, &two, brighter(), ImageFormat::Jpeg));
-    let copies = Work::Restore { as_copy: true };
+    let copies = Work::Restore {
+        as_copy: true,
+        version: None,
+    };
     let saved = scratch.save(&path, &copies).unwrap();
     let written = ["a (2).jpg", "a (3).jpg"].map(|name| scratch.path(name));
     assert_eq!(saved.paths, written);
@@ -424,7 +433,13 @@ fn ways(scratch: &Scratch, tag: &str) -> Vec<(PathBuf, Work, Vec<u8>)> {
     let all = [
         (fresh, turning()),
         (edited, turning()),
-        (restored, Work::Restore { as_copy: false }),
+        (
+            restored,
+            Work::Restore {
+                as_copy: false,
+                version: None,
+            },
+        ),
         (undone, Work::Undo(saved.replaced.unwrap())),
         (others, turning()),
     ];

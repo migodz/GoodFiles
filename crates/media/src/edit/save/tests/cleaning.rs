@@ -24,13 +24,19 @@ impl Scratch {
         self.saver.originals.clean(|| Some(places));
     }
 
+    /// Number and bytes.
+    fn usage(&self) -> (u64, usize) {
+        let usage = self.saver.originals.usage().unwrap();
+        (usage.count, usage.bytes.try_into().unwrap())
+    }
+
     fn sql(&self, change: &str) {
         let database = self.folder.join("originals").join("originals.db");
         let database = rusqlite::Connection::open(database).unwrap();
         database.execute_batch(change).unwrap();
     }
 
-    fn delete(&self, path: &Path) {
+    fn delete(&self, path: &Path) -> Vec<i64> {
         std::fs::remove_file(path).unwrap();
         self.saver.originals.follow(&ItemsChanged {
             task: TaskId(1),
@@ -40,7 +46,13 @@ impl Scratch {
             moved: vec![],
             restored: vec![],
             removed: vec![path_text(path)],
-        });
+        })
+    }
+
+    fn delete_for_good(&self, path: &Path) {
+        let ended = self.delete(path);
+        let originals = &self.saver.originals;
+        originals.purge(&[path_text(path)], &ended);
     }
 
     /// As if everything until now had happened two days ago.
@@ -59,9 +71,7 @@ fn an_original_goes_when_the_picture_is_restored_and_nothing_can_be_undone() {
         std::fs::write(path, photo(tag)).unwrap();
         scratch.turn(path).unwrap();
     }
-    let size = scratch.saver.originals.size();
-    let both = photo("one").len() + photo("two").len();
-    assert!(size > u64::try_from(both).unwrap());
+    assert_eq!(scratch.usage(), (2, 2 * photo("one").len()));
     let restored = scratch.restore(&path).unwrap();
     // The edit can still be done again, which needs the original for the edit after it.
     scratch.clean(&[]);
@@ -73,7 +83,7 @@ fn an_original_goes_when_the_picture_is_restored_and_nothing_can_be_undone() {
     let scratch = scratch.again();
     scratch.clean(&[]);
     assert_eq!(scratch.kept(), ["two"]);
-    assert!(scratch.saver.originals.size() < size);
+    assert_eq!(scratch.usage(), (1, photo("two").len()));
     // Everything goes on as before.
     assert!(scratch.edited(&path).is_none());
     scratch.turn(&path).unwrap();
@@ -115,7 +125,13 @@ fn an_original_stays_as_long_as_a_file_may_need_it() {
     let scratch = scratch.wait();
     for path in [&edited, &changed, &elsewhere, &copy] {
         assert!(scratch.edited(path).is_some(), "{path:?}");
-        let copies = scratch.save(path, &Work::Restore { as_copy: true });
+        let copies = scratch.save(
+            path,
+            &Work::Restore {
+                as_copy: true,
+                version: None,
+            },
+        );
         let count = if path == &changed { 2 } else { 1 };
         assert_eq!(copies.unwrap().paths.len(), count);
     }
@@ -196,4 +212,193 @@ fn nothing_is_removed_while_anything_is_unclear() {
     std::fs::write(foreign, photo("foreign")).unwrap();
     scratch.clean(&[]);
     assert_eq!(scratch.kept(), ["foreign"]);
+}
+
+#[test]
+fn an_original_goes_at_once_with_a_file_that_is_deleted_for_good() {
+    let scratch = Scratch::new("purged");
+    let turn = |name: &str| {
+        let path = scratch.write(name, &photo(name));
+        scratch.turn(&path).unwrap();
+        path
+    };
+    let (gone, bin) = (turn("gone"), turn("bin"));
+    let copied = turn("copied");
+    let copy = scratch.path("copy");
+    std::fs::copy(&copied, &copy).unwrap();
+    assert!(scratch.edited(&copy).is_some());
+    // Changed by another program, with an edit after it.
+    let twice = turn("twice");
+    std::fs::write(&twice, photo("twice 2")).unwrap();
+    scratch.turn(&twice).unwrap();
+    // Nothing belongs to its original any more, but the edit could be done again.
+    let restored = turn("restored");
+    scratch.restore(&restored).unwrap();
+
+    scratch.delete(&bin);
+    let all = ["bin", "copied", "gone", "restored", "twice", "twice 2"];
+    assert_eq!(scratch.kept(), all);
+    scratch.delete_for_good(&gone);
+    let left = ["bin", "copied", "restored", "twice", "twice 2"];
+    assert_eq!(scratch.kept(), left);
+    scratch.delete_for_good(&twice);
+    assert_eq!(scratch.kept(), ["bin", "copied", "restored"]);
+    scratch.delete_for_good(&restored);
+    scratch.delete_for_good(&copied);
+    // The copy still needs it.
+    assert_eq!(scratch.kept(), ["bin", "copied"]);
+    assert_eq!(scratch.edit_of(&copy), Some(turned(1)));
+    scratch.delete_for_good(&copy);
+    assert_eq!(scratch.kept(), ["bin"]);
+}
+
+#[test]
+fn deleting_for_good_removes_nothing_that_somebody_may_need() {
+    let scratch = Scratch::new("not-purged");
+    // Two files with the same contents share the original. The edit of one was undone and
+    // could be done again.
+    let (one, other) = (scratch.path("a"), scratch.path("b"));
+    for path in [&one, &other] {
+        std::fs::write(path, photo("shared")).unwrap();
+    }
+    scratch.turn(&one).unwrap();
+    let edited = scratch.turn(&other).unwrap();
+    assert_eq!(scratch.kept(), ["shared"]);
+    let undone = scratch.undo(&edited).unwrap();
+    scratch.delete_for_good(&one);
+    assert_eq!(scratch.kept(), ["shared"]);
+    scratch.undo(&undone).unwrap();
+    assert_eq!(scratch.edit_of(&other), Some(turned(1)));
+
+    // Deleted to the recycle bin before another file at the same path was deleted for good.
+    let path = scratch.path("c");
+    std::fs::write(&path, photo("first")).unwrap();
+    scratch.turn(&path).unwrap();
+    scratch.delete(&path);
+    std::fs::write(&path, photo("second")).unwrap();
+    scratch.turn(&path).unwrap();
+    scratch.delete_for_good(&path);
+    assert_eq!(scratch.kept(), ["first", "shared"]);
+
+    // A file is there again.
+    std::fs::write(&path, photo("third")).unwrap();
+    scratch.turn(&path).unwrap();
+    let contents = std::fs::read(&path).unwrap();
+    let ended = scratch.delete(&path);
+    std::fs::write(&path, contents).unwrap();
+    let purge = |scratch: &Scratch| {
+        let originals = &scratch.saver.originals;
+        originals.purge(&[path_text(&path)], &ended);
+    };
+    purge(&scratch);
+    assert_eq!(scratch.kept(), ["first", "shared", "third"]);
+    std::fs::remove_file(&path).unwrap();
+
+    // Nobody has looked yet whether a new file is a copy. Afterwards it goes.
+    scratch.sql("INSERT INTO created VALUES ('/somewhere')");
+    purge(&scratch);
+    assert_eq!(scratch.kept(), ["first", "shared", "third"]);
+    scratch.sql("DELETE FROM created");
+    let scratch = scratch.again();
+    scratch.saver.originals.remove_purged();
+    assert_eq!(scratch.kept(), ["first", "shared"]);
+}
+
+#[test]
+fn clearing_removes_every_original_and_leaves_the_pictures_alone() {
+    let scratch = Scratch::new("cleared");
+    let usage = || scratch.usage();
+    assert_eq!(usage(), (0, 0));
+    assert_eq!(scratch.saver.originals.clear().unwrap().count, 0);
+    assert!(!scratch.folder.join("originals").exists());
+
+    let path = scratch.write("a.jpg", &photo("one"));
+    scratch.turn(&path).unwrap();
+    std::fs::write(&path, photo("two")).unwrap();
+    scratch.turn(&path).unwrap();
+    let contents = std::fs::read(&path).unwrap();
+    // One that a damaged database has forgotten.
+    let forgotten = scratch.folder.join("originals").join("forgotten.jpg");
+    std::fs::write(forgotten, photo("forgotten")).unwrap();
+    let both = (2, 2 * photo("one").len());
+    assert_eq!(usage(), both);
+    let cleared = scratch.saver.originals.clear().unwrap();
+    assert_eq!((cleared.count, cleared.bytes), (2, both.1 as u64));
+    assert_eq!(usage(), (0, 0));
+    assert!(scratch.kept().is_empty());
+    assert_eq!(std::fs::read(&path).unwrap(), contents);
+    assert!(scratch.edited(&path).is_none());
+    // Neither the database nor its backup says which files there were.
+    for file in std::fs::read_dir(scratch.folder.join("originals")).unwrap() {
+        let contents = std::fs::read(file.unwrap().path()).unwrap_or_default();
+        assert!(!contents.windows(5).any(|part| part == b"a.jpg"));
+    }
+
+    // The picture as it is now is the original of the next edit.
+    scratch.turn(&path).unwrap();
+    assert_eq!(scratch.edit_of(&path), Some(turned(1)));
+    scratch.restore(&path).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), contents);
+}
+
+#[test]
+fn an_edit_that_was_begun_from_a_cleared_original_is_not_saved() {
+    let scratch = Scratch::new("seen");
+    let path = scratch.write("a.jpg", &photo("one"));
+    let stamp = || location::look(&path, &|| {}).unwrap().stamp();
+    let seen = || {
+        let kept = scratch.saver.originals.of_file(&path, &CancelToken::new());
+        Seen::write(&stamp(), kept.unwrap().and_then(|kept| kept.start()))
+    };
+    let save = |work: Work, seen: &str| {
+        let version = Some(seen.to_owned());
+        let work = match work {
+            Work::Apply { change, mode, .. } => Work::Apply {
+                change,
+                mode,
+                version,
+            },
+            _ => Work::Restore {
+                as_copy: false,
+                version,
+            },
+        };
+        scratch.save(&path, &work)
+    };
+    let restoring = || Work::Restore {
+        as_copy: false,
+        version: None,
+    };
+    let first = seen();
+    assert_eq!(first, stamp());
+    save(replacing(turned(1)), &first).unwrap();
+    assert_eq!(code(save(restoring(), &first)), ErrorCode::Changed);
+    let edited = seen();
+    assert_ne!(edited, stamp());
+    let contents = std::fs::read(&path).unwrap();
+
+    scratch.saver.originals.clear().unwrap();
+    let adjusting = Work::Apply {
+        change: EditChange::Adjust {
+            adjust: brighter().adjust,
+        },
+        mode: SaveMode::Replace,
+        version: None,
+    };
+    let copying = copying(turned(2), None);
+    for work in [replacing(turned(2)), copying, adjusting, restoring()] {
+        assert_eq!(code(save(work, &edited)), ErrorCode::Changed);
+    }
+    assert_eq!(scratch.names(), ["a.jpg"]);
+    assert_eq!(std::fs::read(&path).unwrap(), contents);
+    // Loaded again, everything goes on.
+    save(replacing(turned(2)), &seen()).unwrap();
+    save(restoring(), &seen()).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), contents);
+
+    // Turning means the picture as it is, whatever it came from.
+    save(turning(), &seen()).unwrap();
+    let edited = seen();
+    scratch.saver.originals.clear().unwrap();
+    save(turning(), &edited).unwrap();
 }

@@ -57,7 +57,13 @@ fn changed(scratch: &Scratch, name: &str) -> PathBuf {
 /// The tags of the photos that can be saved as copies.
 fn originals(scratch: &Scratch, path: &Path) -> Vec<String> {
     let copies = scratch
-        .save(path, &Work::Restore { as_copy: true })
+        .save(
+            path,
+            &Work::Restore {
+                as_copy: true,
+                version: None,
+            },
+        )
         .unwrap();
     let read = |copy: &PathBuf| {
         let contents = std::fs::read(copy).unwrap();

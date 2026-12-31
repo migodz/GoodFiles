@@ -120,6 +120,16 @@ impl Tokens {
         Some(token)
     }
 
+    /// Another token for the same version of the same file. The old one stays valid.
+    pub fn renew(&self, token: &str) -> Option<String> {
+        let known = self.find(token)?;
+        let mut table = self.lock();
+        let hash = table.hasher.hash_one(&known.path);
+        table.by_path.remove(&hash);
+        drop(table);
+        self.give(&known.path, known.version, known.facts)
+    }
+
     pub fn find(&self, token: &str) -> Option<Known> {
         let (number, secret) = token.split_once('-')?;
         let number = usize::from_str_radix(number, 16).ok()?;
@@ -252,6 +262,13 @@ mod tests {
         assert_eq!(tokens.known(path, changed), None);
         let another = tokens.give(path, changed, FACTS).unwrap();
         assert_ne!(another, token);
+        // For a file that has not changed.
+        let renewed = tokens.renew(&another).unwrap();
+        assert_ne!(renewed, another);
+        assert_eq!(tokens.known(path, changed), Some((renewed.clone(), FACTS)));
+        for token in [&another, &renewed] {
+            assert_eq!(tokens.find(token).unwrap().path, path);
+        }
         // Learned about contents that are gone.
         tokens.learn(path, VERSION, Facts::without_picture(State::Damaged));
         assert_eq!(tokens.find(&another).unwrap().facts, FACTS);

@@ -1,6 +1,6 @@
 //! Tasks that save many pictures: who is next, how far they are, and what became of each file.
 
-use super::originals::place_of;
+use super::originals::{Usage, place_of};
 use super::save::{Painter, Replaced, Saved, Saver, Work};
 use gf_contracts::media::{EditProgress, EditResult, EditResults, EditResultsQuery};
 use gf_contracts::{ErrorCode, ErrorInfo, TaskId, path_text};
@@ -70,6 +70,8 @@ struct Results {
     /// When progress was told last, and how many were done.
     told: Option<(Instant, u32)>,
     closed: bool,
+    /// What it takes to undo it is gone.
+    cleared: bool,
 }
 
 /// What a new task does.
@@ -96,9 +98,15 @@ impl Task {
     }
 
     /// The change that this item is to undo. `None` when it had failed or changed nothing.
-    fn to_undo(&self, item: usize) -> Option<Replaced> {
+    fn to_undo(&self, item: usize) -> Result<Option<Replaced>, ErrorInfo> {
         let task = self.undoes.lock().unwrap_or_else(|e| e.into_inner());
-        task.clone()?.replaced(item)
+        let task = task.clone().ok_or(ErrorCode::NotFound)?;
+        // Not in the condition, where the lock would be held until the end.
+        let cleared = task.lock().cleared;
+        match cleared {
+            true => Err(ErrorCode::NotFound.into()),
+            false => Ok(task.replaced(item)),
+        }
     }
 
     /// In the order in which they are worked on.
@@ -107,6 +115,19 @@ impl Task {
         match self.backwards {
             true => all.rev().collect(),
             false => all.collect(),
+        }
+    }
+
+    fn is_finished(&self) -> bool {
+        self.lock().done as usize == self.items.len()
+    }
+
+    /// It cannot be undone any more.
+    fn clear(&self) {
+        let mut results = self.lock();
+        results.cleared = true;
+        for saved in results.all.iter_mut().flatten() {
+            saved.replaced = None;
         }
     }
 
@@ -143,6 +164,8 @@ struct Queue {
     threads: usize,
     reports: bool,
     stopped: bool,
+    /// Later tasks wait until the originals are cleared.
+    last_before_clearing: Option<TaskId>,
 }
 
 struct Job {
@@ -157,6 +180,13 @@ impl Queue {
     fn next(&mut self) -> Option<Job> {
         for _ in 0..self.waiting.len() {
             let (task, mut items) = self.waiting.pop_front()?;
+            if self
+                .last_before_clearing
+                .is_some_and(|last| task.id.0 > last.0)
+            {
+                self.waiting.push_back((task, items));
+                continue;
+            }
             let ready = items.iter().take(LOOK_AHEAD).position(|&item| {
                 let place = place_of(&task.items[item].path);
                 let first = self.places.get(&place).and_then(|all| all.front());
@@ -243,6 +273,7 @@ impl<P: Painter> Tasks<P> {
             failed: 0,
             told: None,
             closed: false,
+            cleared: false,
         };
         let task = Arc::new(Task {
             id: TaskId(queue.last),
@@ -292,7 +323,8 @@ impl<P: Painter> Tasks<P> {
 
     /// Undoes a task, or repeats what an undone one had changed.
     pub fn undo(self: &Arc<Self>, task: TaskId, report: Report) -> Result<TaskId, ErrorInfo> {
-        let task = self.find(task).filter(|task| task.can_be_undone);
+        let task = self.find(task);
+        let task = task.filter(|task| task.can_be_undone && !task.lock().cleared);
         let task = task.ok_or(ErrorCode::NotFound)?;
         let item = |item: &Item| Item {
             path: item.path.clone(),
@@ -316,6 +348,42 @@ impl<P: Painter> Tasks<P> {
         task.cancel.cancel();
         self.lock().drop_waiting(&task);
         self.changed.notify_all();
+    }
+
+    /// Removes all originals, and with them what it takes to undo the tasks so far. Those that
+    /// have begun are finished first, so that every picture of them starts from what it was
+    /// when the user asked for it. Later ones wait until this is done.
+    pub fn clear(&self) -> Result<Usage, ErrorInfo> {
+        let mut queue = self.lock();
+        while queue.last_before_clearing.is_some() && !queue.stopped {
+            queue = self.wait(queue);
+        }
+        let last = TaskId(queue.last);
+        queue.last_before_clearing = Some(last);
+        let begun = |task: &Arc<Task>| task.id.0 <= last.0 && !task.is_finished();
+        while !queue.stopped && queue.tasks.iter().any(begun) {
+            queue = self.wait(queue);
+        }
+        let result = if queue.stopped {
+            Err(ErrorCode::Unavailable.into())
+        } else {
+            let tasks = queue.tasks.iter();
+            let before: Vec<_> = tasks.filter(|task| task.id.0 <= last.0).cloned().collect();
+            drop(queue);
+            let result = self.saver.originals.clear();
+            if result.is_ok() {
+                before.iter().for_each(|task| task.clear());
+            }
+            queue = self.lock();
+            result
+        };
+        queue.last_before_clearing = None;
+        self.changed.notify_all();
+        result
+    }
+
+    fn wait<'a>(&self, queue: MutexGuard<'a, Queue>) -> MutexGuard<'a, Queue> {
+        self.changed.wait(queue).unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn results(&self, query: EditResultsQuery) -> Result<EditResults, ErrorInfo> {
@@ -372,8 +440,7 @@ impl<P: Painter> Tasks<P> {
             } else if queue.waiting.is_empty() {
                 break;
             } else {
-                let waited = self.changed.wait(queue);
-                queue = waited.unwrap_or_else(|e| e.into_inner());
+                queue = self.wait(queue);
             }
         }
         queue.threads -= 1;
@@ -391,7 +458,7 @@ impl<P: Painter> Tasks<P> {
         match &item.todo {
             Todo::Work(_) if item.path.as_os_str().is_empty() => Err(ErrorCode::NotFound.into()),
             Todo::Work(work) => self.saver.save(&item.path, work, cancel),
-            Todo::Undo => match job.task.to_undo(job.item) {
+            Todo::Undo => match job.task.to_undo(job.item)? {
                 Some(replaced) => self.saver.save(&item.path, &Work::Undo(replaced), cancel),
                 None => Ok(Saved::default()),
             },

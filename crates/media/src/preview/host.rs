@@ -7,9 +7,10 @@ use super::{
     ReadPageText, ReadPreview, ReadRichText, ReadSheetCells, Shown, TextIn, program,
 };
 use crate::Media;
+use crate::edit::Seen;
 use crate::extract::of_file;
 use crate::pictures::isolated::Encoding;
-use crate::pictures::{Address, Pictures, may_read};
+use crate::pictures::{Address, Pictures, may_read, token_of};
 use gf_contracts::media::{
     Block, FindInPages, GetArchiveEntries, GetPageText, GetPreview, GetRichText, GetSheetCells,
     Preview, Previewed, RichText, Span,
@@ -135,7 +136,7 @@ fn show(
     let (path, answer) =
         previews.call::<ReadPreview>(context, item, purpose, cancel, |file| file)?;
     let failed = |error: ErrorInfo| error.at(path.to_string_lossy());
-    let version = answer.result.stamp.clone();
+    let mut version = answer.result.stamp.clone();
     let preview = if answer.result.playable {
         match media.preview_playable(&path, cancel) {
             Err(error) if error.code == ErrorCode::Unsupported => shown_by_others(&path),
@@ -144,9 +145,17 @@ fn show(
     } else {
         let shown = finish(answer, &media.pictures, &path);
         let mut shown = shown.ok_or_else(|| failed(ErrorCode::Corrupt.into()))?;
-        if let Preview::Image { edited, .. } = &mut shown {
-            *edited = media.edits.edited(&path, cancel);
+        if let Preview::Image { url, edited, .. } = &mut shown {
+            let found = media.edits.edited(&path, cancel);
             cancel.check()?;
+            let original = found.as_ref().and_then(|found| found.original);
+            version = Seen::write(&version, original);
+            if !media.edits.begin_from(token_of(url), original) {
+                let another = media.pictures.another_address(url);
+                *url = another.ok_or_else(|| failed(ErrorCode::Internal.into()))?;
+                media.edits.begin_from(token_of(url), original);
+            }
+            *edited = found.map(|found| found.image);
         }
         shown
     };

@@ -10,6 +10,8 @@
 mod cleaning;
 mod following;
 
+pub use cleaning::Usage;
+
 use super::disk::{
     Beside, Contents, Step, Target, behind_links, failed, put_back, random_name, reach,
     rename_durably,
@@ -19,7 +21,7 @@ use gf_contracts::media::{EditedImage, ImageEdit};
 use gf_contracts::{ErrorCode, ErrorInfo, path_from_text, path_text};
 use gf_runtime::CancelToken;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -31,6 +33,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const TABLES: i32 = 1;
 const DATABASE: &str = "originals.db";
 const BACKUP: &str = "originals.backup.db";
+/// Locked by the run that uses the folder.
+const SESSION: &str = "in-use";
 /// Begins the name of an original that is not complete yet.
 const PART: &str = "part-";
 /// Of one file. More than anybody makes; ends a chain that a damaged database closes to a ring.
@@ -61,6 +65,7 @@ const CREATE: &str = "
     --     place, nobody knows where it is.
     --   1 when something was saved here instead of them, or they were never written.
     --   2 when the file was deleted at the time `ended`, perhaps to the recycle bin.
+    --   3 when the file was deleted here for good, and not to the recycle bin.
     CREATE TABLE files (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         length INTEGER NOT NULL,
@@ -110,6 +115,11 @@ pub struct Kept {
 }
 
 impl Kept {
+    /// The original that the next edit starts from, unless that is the file as it is.
+    pub fn start(&self) -> Option<i64> {
+        self.edit.as_ref().map(|_| self.id)
+    }
+
     pub fn described(&self) -> EditedImage {
         EditedImage {
             edit: self.edit.clone(),
@@ -166,12 +176,14 @@ pub struct Originals {
     /// Raised by every change, so that what was looked up before is looked up again.
     changes: AtomicU64,
     remembered: Mutex<Vec<Remembered>>,
-    /// Originals that this run has looked up or made. A task may still need them, or undoing
-    /// it. Only changed while the database is locked.
-    used: Mutex<HashSet<i64>>,
+    /// Originals that this run has looked up or made, and for which places. A task may still
+    /// need them, or undoing it. Only changed while the database is locked.
+    used: Mutex<HashMap<i64, HashSet<String>>>,
     /// Exchanges and copies that this run has begun, which are not to be recovered from.
     own: Mutex<HashSet<i64>>,
     looking: following::Looking,
+    /// Held while the backup is made.
+    backing_up: Mutex<()>,
 }
 
 struct Remembered {
@@ -234,6 +246,7 @@ impl Originals {
             used: Mutex::default(),
             own: Mutex::default(),
             looking: following::Looking::default(),
+            backing_up: Mutex::default(),
         }
     }
 
@@ -278,7 +291,7 @@ impl Originals {
         }
         let create = || {
             std::fs::create_dir_all(self.undo_folder())?;
-            File::create(self.folder.join("in-use"))
+            File::create(self.folder.join(SESSION))
         };
         let session = create().map_err(|error| failed(&error))?;
         // One that is just ending lets go of it in a moment.
@@ -333,8 +346,13 @@ impl Originals {
         self.own.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn used(&self) -> MutexGuard<'_, HashSet<i64>> {
+    fn used(&self) -> MutexGuard<'_, HashMap<i64, HashSet<String>>> {
         self.used.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn use_for(&self, original: i64, place: &str) {
+        let mut used = self.used();
+        used.entry(original).or_default().insert(place.to_owned());
     }
 
     /// Whether looking for the contents of this file may find something: reading them all
@@ -362,7 +380,7 @@ impl Originals {
             return Ok(None);
         }
         let place = place_of(path);
-        let all = self.with(|database| {
+        self.with(|database| {
             let mut find = database.prepare_cached(&format!(
                 "SELECT {COLUMNS}, files.edit FROM files JOIN originals ON originals.id = original
                  WHERE files.length = ?1 AND files.hash = ?2
@@ -379,9 +397,12 @@ impl Originals {
                 // Another program may have put the original itself back.
                 all.push(kept?.filter(|kept| kept.contents != *contents));
             }
-            Ok(all)
-        })?;
-        Ok(all.into_iter().flatten().find(is_there))
+            let found = all.into_iter().flatten().find(is_there);
+            if let Some(kept) = &found {
+                self.use_for(kept.id, &place);
+            }
+            Ok(found)
+        })
     }
 
     /// Remembers that this file has these contents too, so that its original is still found
@@ -412,7 +433,6 @@ impl Originals {
     /// `None` for an edit that this version cannot read.
     fn kept(&self, row: &Row) -> rusqlite::Result<Option<Kept>> {
         let id = row.get(0)?;
-        self.used().insert(id);
         let edit: Option<String> = row.get(8)?;
         let edit = match edit.map(|edit| serde_json::from_str(&edit)) {
             Some(Err(_)) => return Ok(None),
@@ -435,8 +455,9 @@ impl Originals {
         }))
     }
 
-    /// This original and those before it. Lost ones are left out.
-    pub fn chain(&self, latest: Kept) -> Result<Vec<Kept>, ErrorInfo> {
+    /// This original of a file and those before it. Lost ones are left out.
+    pub fn chain(&self, path: &Path, latest: Kept) -> Result<Vec<Kept>, ErrorInfo> {
+        let place = place_of(path);
         let mut next = latest.previous;
         let mut all = vec![latest];
         while let Some(id) = next
@@ -444,6 +465,7 @@ impl Originals {
         {
             let kept = self.with(|database| {
                 let question = format!("SELECT {COLUMNS}, NULL FROM originals WHERE id = ?1");
+                self.use_for(id, &place);
                 let found = database.query_row(&question, [id], |row| self.kept(row));
                 found.optional()
             })?;
@@ -528,8 +550,15 @@ impl Originals {
         Ok(folder.join(name))
     }
 
-    /// The same contents, if they are kept already: after undoing an edit and making another.
-    pub fn same_as(&self, part: &Part, cancel: &CancelToken) -> Result<Option<Kept>, ErrorInfo> {
+    /// The same contents as those of this file, if they are kept already: after undoing an edit
+    /// and making another.
+    pub fn same_as(
+        &self,
+        path: &Path,
+        part: &Part,
+        cancel: &CancelToken,
+    ) -> Result<Option<Kept>, ErrorInfo> {
+        let place = place_of(path);
         let all = self.with(|database| {
             let mut find = database.prepare_cached(&format!(
                 "SELECT {COLUMNS}, NULL FROM originals
@@ -538,7 +567,11 @@ impl Originals {
             let contents = &part.contents;
             let same = params![contents.length.cast_signed(), contents.hash, part.previous];
             let found = find.query_map(same, |row| self.kept(row))?;
-            found.collect::<rusqlite::Result<Vec<_>>>()
+            let found = found.collect::<rusqlite::Result<Vec<_>>>()?;
+            for kept in found.iter().flatten() {
+                self.use_for(kept.id, &place);
+            }
+            Ok(found)
         })?;
         for kept in all.into_iter().flatten() {
             // The new copy is thrown away for this one, so it has to be what it should be.
@@ -571,7 +604,7 @@ impl Originals {
                 let original = match (&source, original) {
                     (_, Some(part)) => {
                         let id = insert_original(database, part, name)?;
-                        self.used().insert(id);
+                        self.use_for(id, &place_of(plan.path));
                         Some(id)
                     }
                     (Some(Source::Kept(id)), _) => Some(*id),
@@ -754,6 +787,7 @@ impl Originals {
     /// Copies the database, so that a damaged one can be replaced. For when nothing else is
     /// to be done.
     pub fn back_up(&self) {
+        let _alone = self.backing_up.lock().unwrap_or_else(|e| e.into_inner());
         if !std::mem::take(&mut self.lock().changed) {
             return;
         }

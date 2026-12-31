@@ -14,6 +14,7 @@ mod requests;
 mod source;
 mod text;
 
+pub use edit::Usage as OriginalsUsage;
 use gf_contracts::media::Preview;
 use gf_runtime::{Builder, CancelToken, Context, Module, Result, WindowId};
 use gf_worker::Services;
@@ -93,6 +94,19 @@ impl Media {
         cancel: &CancelToken,
     ) -> Result<Reduced> {
         self.pictures.reduced(context, path, size, cancel)
+    }
+
+    /// Number and size of the originals that are kept of edited pictures. For the settings,
+    /// like the next one; the contract has no command for them yet.
+    pub fn originals(&self) -> Result<OriginalsUsage> {
+        self.edits.originals()
+    }
+
+    /// Removes all originals, and with them the possibility to undo edits of pictures. Those
+    /// that are being saved are finished first, which can take a while. Returns what was
+    /// removed.
+    pub fn clear_originals(&self) -> Result<OriginalsUsage> {
+        self.edits.clear_originals()
     }
 }
 

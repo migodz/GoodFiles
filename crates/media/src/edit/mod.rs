@@ -21,6 +21,7 @@ mod save;
 mod tasks;
 
 pub use isolated::{register as register_isolated, replaceable};
+pub use originals::Usage;
 pub use preview::Asked;
 
 use crate::Media;
@@ -30,13 +31,17 @@ use gf_contracts::media::{
     ApplyEdit, CancelEdit, Convert, EditFrame, EditTask, EditedImage, GetEditFrame, GetEditResults,
     GetHistogram, ImageEdit, RestoreOriginal, SuggestEdit, UndoEdit,
 };
-use gf_contracts::ops::{GetRecycled, ItemsChanged, RecycledItem, RecycledQuery};
+use gf_contracts::ops::{
+    GetRecycled, ItemsChanged, ListOperations, OperationKind, OperationStep, RecycledItem,
+    RecycledQuery,
+};
 use gf_contracts::{Empty, ErrorCode, ErrorInfo, ItemRef, TaskId, path_from_text};
 use gf_runtime::{Builder, CancelToken, Context, Result};
 use gf_worker::{Failure, Profile, Workers};
 use isolated::{Look, Looked, Made, Make, Wanted};
 use originals::{Originals, place_of};
 use preview::Viewer;
+pub use save::Seen;
 use save::{Painter, Saver, Work};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -61,6 +66,13 @@ pub struct Edits {
     parts: OnceLock<Parts>,
     /// Cancelled when the application ends.
     ending: CancelToken,
+}
+
+/// See `Preview::Image::edited`.
+pub struct Edited {
+    pub image: EditedImage,
+    /// The original that the next edit begins from, unless that is the file as it is.
+    pub original: Option<i64>,
 }
 
 /// Made when they are first needed.
@@ -143,14 +155,43 @@ impl Edits {
     }
 
     /// Keeps the originals together with files that are moved, deleted or copied.
-    fn follow(&self, changed: &ItemsChanged) {
+    fn follow(&self, context: &Context, changed: ItemsChanged) {
         let originals = &self.parts().originals;
-        originals.follow(changed);
-        if !changed.created.is_empty() && originals.exist() {
-            let (originals, ending) = (originals.clone(), self.ending.clone());
-            let thread = std::thread::Builder::new().name("copies of edits".into());
-            let _ = thread.spawn(move || originals.look_at_new(&ending));
+        let ended = originals.follow(&changed);
+        if !originals.exist() || changed.created.is_empty() && changed.removed.is_empty() {
+            return;
         }
+        let (originals, ending) = (originals.clone(), self.ending.clone());
+        let context = context.downgrade();
+        let work = move || {
+            // First, because one of them may still need the original of a file that is gone.
+            originals.look_at_new(&ending);
+            if !changed.removed.is_empty()
+                && context
+                    .upgrade()
+                    .is_some_and(|it| deletes(&it, changed.task))
+            {
+                originals.purge(&changed.removed, &ended);
+            } else {
+                originals.remove_purged();
+            }
+        };
+        let thread = std::thread::Builder::new().name("follow files".into());
+        let _ = thread.spawn(work);
+    }
+
+    /// Number and size of the originals, for the settings.
+    pub fn originals(&self) -> Result<Usage> {
+        self.parts().originals.usage()
+    }
+
+    /// Removes all originals, and with them the possibility to undo what was done to pictures.
+    /// Pictures that are being saved are finished first, which can take a while. Returns what
+    /// was removed. Afterwards the addresses and versions of pictures whose edit began from an
+    /// original no longer count: such an edit must not be made of the picture that has it
+    /// already.
+    pub fn clear_originals(&self) -> Result<Usage> {
+        self.parts().tasks.clear()
     }
 
     pub fn stop(&self, limit: Duration) {
@@ -163,15 +204,37 @@ impl Edits {
 
     /// See `Preview::Image::edited`. May read the whole file, but only when one of the same
     /// length was ever edited.
-    pub fn edited(&self, path: &Path, cancel: &CancelToken) -> Option<EditedImage> {
-        let kept = self.parts().originals.of_file(path, cancel);
-        Some(kept.ok()??.described())
+    pub fn edited(&self, path: &Path, cancel: &CancelToken) -> Option<Edited> {
+        let kept = self.parts().originals.of_file(path, cancel).ok()??;
+        Some(Edited {
+            image: kept.described(),
+            original: kept.start(),
+        })
+    }
+
+    /// Notes which original the edits begin from that are shown at the addresses with this
+    /// token. Returns whether that is what they have begun from until now; otherwise the
+    /// picture needs another address.
+    pub fn begin_from(&self, token: &str, original: Option<i64>) -> bool {
+        self.parts().viewer.begin_from(token, original)
     }
 
     /// Media type and contents of a picture with an edit.
     pub fn show(&self, asked: &Asked, gone: &dyn Fn() -> bool) -> Result<(&'static str, Vec<u8>)> {
         self.parts().viewer.show(asked, gone)
     }
+}
+
+/// Whether an operation deletes files for good.
+fn deletes(context: &Context, task: TaskId) -> bool {
+    let Ok(all) = context.call::<ListOperations>(Empty {}) else {
+        return false;
+    };
+    all.items.iter().any(|one| {
+        one.task == task
+            && one.operation.kind == OperationKind::DeletePermanently
+            && one.step != OperationStep::Undo
+    })
 }
 
 /// The places of everything in the recycle bin. `None` when that is not known.
@@ -246,7 +309,7 @@ pub fn register(media: &Arc<Media>, builder: &mut Builder) {
 
 fn register_tasks(media: &Arc<Media>, builder: &mut Builder) {
     let this = media.clone();
-    builder.on::<ItemsChanged>(move |_, changed| this.edits.follow(&changed));
+    builder.on::<ItemsChanged>(move |context, changed| this.edits.follow(context, changed));
     let this = media.clone();
     builder.ordered::<ApplyEdit>(
         LANE,
@@ -287,6 +350,8 @@ fn register_tasks(media: &Arc<Media>, builder: &mut Builder) {
         move |context, params| {
             let work = Work::Restore {
                 as_copy: params.as_copy,
+                // The contract does not have it yet.
+                version: None,
             };
             let items = params.items.iter().map(|item| (item, work.clone()));
             start(&this, context, items, true)

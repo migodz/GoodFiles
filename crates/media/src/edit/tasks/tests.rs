@@ -407,3 +407,59 @@ fn stopping_ends_everything_soon() {
     let refused = scratch.tasks.start(request);
     assert_eq!(refused.unwrap_err().code, ErrorCode::Unavailable);
 }
+
+#[test]
+fn clearing_lets_what_has_begun_finish_and_forgets_how_to_undo_it() {
+    let scratch = Scratch::new("cleared", Duration::from_millis(20));
+    let paths = scratch.files(12);
+    let (first, news) = scratch.begin(&paths, &turn(1));
+    finished(&news);
+    // Every file starts from its original, also those whose turn comes after the request to
+    // clear.
+    let (second, news) = scratch.begin(&paths, &turn(1));
+    let tasks = scratch.tasks.clone();
+    let clearing = std::thread::spawn(move || tasks.clear());
+    while scratch.tasks.lock().last_before_clearing.is_none() && !clearing.is_finished() {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let (third, later) = scratch.begin(&paths[..1], &turn(1));
+    let (report, undone) = reporter();
+    let undoing = scratch.tasks.undo(first, report).unwrap();
+    assert_eq!(finished(&news).last().unwrap().failed, 0);
+    let cleared = clearing.join().unwrap().unwrap();
+    assert_eq!(cleared.count, 12);
+    assert_eq!(finished(&undone).last().unwrap().failed, 12);
+    let results = scratch.results(undoing, true, 0).items;
+    let code = |one: &EditResult| one.error.as_ref().unwrap().code;
+    assert!(results.iter().all(|one| code(one) == ErrorCode::NotFound));
+    for path in &paths[1..] {
+        assert_eq!(turns_in(path), 2);
+    }
+    for task in [first, second] {
+        let error = scratch.tasks.undo(task, reporter().0).unwrap_err();
+        assert_eq!(error.code, ErrorCode::NotFound);
+    }
+
+    // The later one starts from the picture that the others have made.
+    assert_eq!(finished(&later).last().unwrap().failed, 0);
+    let made = std::fs::read(&paths[0]).unwrap();
+    let edits = serde_json::Deserializer::from_slice(&made[8..]).into_iter::<ImageEdit>();
+    let turns: Vec<_> = edits.map(|edit| edit.unwrap().quarter_turns).collect();
+    assert_eq!(turns, [2, 1]);
+    scratch.undo(third);
+    assert_eq!(turns_in(&paths[0]), 2);
+}
+
+#[test]
+fn stopping_ends_the_wait_for_clearing() {
+    let scratch = Scratch::new("cleared-stopped", Duration::from_secs(20));
+    let paths = scratch.files(1);
+    let (_, news) = scratch.begin(&paths, &turn(1));
+    let tasks = scratch.tasks.clone();
+    let clearing = std::thread::spawn(move || tasks.clear());
+    std::thread::sleep(Duration::from_millis(50));
+    scratch.tasks.stop(PATIENCE);
+    finished(&news);
+    let error = clearing.join().unwrap().unwrap_err();
+    assert_eq!(error.code, ErrorCode::Unavailable);
+}

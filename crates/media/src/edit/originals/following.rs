@@ -64,15 +64,16 @@ fn clear(database: &Connection, place: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Everything in one event has happened at the same time.
-fn apply(database: &Connection, changed: &ItemsChanged) -> rusqlite::Result<()> {
+/// Everything in one event has happened at the same time. Returns the lines about files that
+/// were deleted.
+fn apply(database: &Connection, changed: &ItemsChanged) -> rusqlite::Result<Vec<i64>> {
     let moved = changed.moved.iter();
     let moved = moved.map(|one| (place_of_text(&one.from), Some(place_of_text(&one.to))));
     let removed = changed.removed.iter().map(|one| (place_of_text(one), None));
     let mut left: Vec<_> = moved.chain(removed).collect();
     // What has happened to a file itself counts more than what has happened to its folder.
     left.sort_by_key(|(from, _)| std::cmp::Reverse(from.len()));
-    let mut arrived = vec![];
+    let (mut arrived, mut ended) = (vec![], vec![]);
     for (from, to) in &left {
         for line in lines_at(database, from, 0)? {
             // So that those that arrive at the same place are not mistaken for it.
@@ -86,6 +87,7 @@ fn apply(database: &Connection, changed: &ItemsChanged) -> rusqlite::Result<()> 
                         "UPDATE files SET state = 2, ended = ?2 WHERE id = ?1",
                         params![line.id, now_ms()],
                     )?;
+                    ended.push(line.id);
                 }
             }
         }
@@ -121,23 +123,26 @@ fn apply(database: &Connection, changed: &ItemsChanged) -> rusqlite::Result<()> 
     for path in &changed.created {
         note.execute([path])?;
     }
-    Ok(())
+    Ok(ended)
 }
 
 impl Originals {
     /// Notes where the files are now. Only what the database knows is looked at, so this
     /// returns soon; new files are left for [`Originals::look_at_new`]. When noting fails, an
-    /// original is not found by the path any more, but it is also not removed.
-    pub fn follow(&self, changed: &ItemsChanged) {
+    /// original is not found by the path any more, but it is also not removed. Returns what
+    /// [`Originals::purge`] needs if the files were deleted for good.
+    pub fn follow(&self, changed: &ItemsChanged) -> Vec<i64> {
         if !self.exist() {
-            return;
+            return vec![];
         }
         let any = self.with(|database| {
             database.query_row("SELECT EXISTS (SELECT 1 FROM files)", [], |row| row.get(0))
         });
-        if any == Ok(true) {
-            let _ = self.change(|database| apply(database, changed));
+        if any != Ok(true) {
+            return vec![];
         }
+        let ended = self.change(|database| apply(database, changed));
+        ended.unwrap_or_default()
     }
 
     /// Finds the copies of edited files among what `ops` has created: they need the original

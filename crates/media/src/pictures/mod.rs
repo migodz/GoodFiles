@@ -82,6 +82,11 @@ pub struct Pictures {
     cache: OnceLock<Cache>,
 }
 
+/// The token in the address of a picture.
+pub fn token_of(address: &str) -> &str {
+    address.rsplit('/').next().unwrap_or_default()
+}
+
 /// Where the interface loads what belongs to one version of a file.
 pub struct Address(String);
 
@@ -293,6 +298,12 @@ impl Pictures {
             }
         };
         Some(Address(format!("{ORIGIN}/{token}")))
+    }
+
+    /// Another address for the same version of the same file. The old one stays valid.
+    pub fn another_address(&self, address: &str) -> Option<String> {
+        let token = self.tokens.renew(token_of(address))?;
+        Some(format!("{ORIGIN}/{token}"))
     }
 
     /// Whether decoding the picture of a file has failed before.

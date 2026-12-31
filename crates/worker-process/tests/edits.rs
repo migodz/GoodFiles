@@ -3,19 +3,25 @@
 
 use gf_contracts::media::{
     Adjustments, ApplyEdit, ApplyImageEdit, Convert, ConvertImages, EditChange, EditFrameParams,
-    EditItem, EditProgress, EditResults, EditResultsQuery, EditTask, GetEditFrame, GetEditResults,
-    GetHistogram, GetVisuals, Histogram, HistogramParams, ImageEdit, ImageFormat, RestoreOriginal,
-    RestoreOriginals, SaveMode, SuggestEdit, SuggestParams, UndoEdit, VisualsParams,
+    EditItem, EditProgress, EditResults, EditResultsQuery, EditTask, EditedImage, GetEditFrame,
+    GetEditResults, GetHistogram, GetPreview, GetVisuals, Histogram, HistogramParams, ImageEdit,
+    ImageFormat, Preview, PreviewParams, RestoreOriginal, RestoreOriginals, SaveMode, SuggestEdit,
+    SuggestParams, UndoEdit, VisualsParams,
 };
-use gf_contracts::ops::{ItemsChanged, PathChange};
+use gf_contracts::ops::{
+    ItemsChanged, ListOperations, OperationKind, OperationList, OperationState, OperationStatus,
+    OperationStep, OperationSummary, Origin, PathChange,
+};
 use gf_contracts::{ErrorCode, ErrorInfo, ItemRef, TaskId, path_text};
 use gf_media::Media;
-use gf_runtime::{Builder, EventData, Resource, Runtime, Sink, WindowId, WindowTask};
+use gf_runtime::{
+    Builder, Context, EventData, Module, Resource, Runtime, Sink, WindowId, WindowTask,
+};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const WINDOW: WindowId = WindowId(1);
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -40,8 +46,73 @@ impl Sink for Window {
     fn run(&self, _: WindowId, _: WindowTask) {}
 }
 
+/// Lets the tests call the functions for which there is no command yet.
+struct Shared(Arc<Media>);
+
+impl Module for Shared {
+    fn name(&self) -> &'static str {
+        self.0.name()
+    }
+
+    fn register(self: Arc<Self>, builder: &mut Builder) {
+        self.0.clone().register(builder);
+    }
+
+    fn start(&self, context: &Context) {
+        self.0.start(context);
+    }
+
+    fn stop(&self) {
+        self.0.stop();
+    }
+}
+
+/// In the place of `ops`: the kinds of its operations, of which the first has the number 1.
+#[derive(Clone, Default)]
+struct Operations(Arc<Mutex<Vec<OperationKind>>>);
+
+impl Module for Operations {
+    fn name(&self) -> &'static str {
+        "ops"
+    }
+
+    fn register(self: Arc<Self>, builder: &mut Builder) {
+        builder.command::<ListOperations>(move |_, _| {
+            let kinds = self.0.lock().map_or_else(|_| vec![], |kinds| kinds.clone());
+            let status = |(task, kind)| OperationStatus {
+                task: TaskId(task),
+                operation: OperationSummary {
+                    kind,
+                    origin: Origin::User,
+                    source: None,
+                    target: None,
+                    sample: None,
+                },
+                step: OperationStep::Do,
+                state: OperationState::Running,
+                done_items: 0,
+                total_items: 1,
+                done_bytes: 0.0,
+                total_bytes: 0.0,
+                bytes_per_second: 0.0,
+                remaining_ms: None,
+                current: None,
+                conflicts: vec![],
+                failed_items: 0,
+                failures: vec![],
+                can_undo: false,
+            };
+            Ok(OperationList {
+                items: (1..).zip(kinds).map(status).collect(),
+            })
+        });
+    }
+}
+
 struct Scratch {
     folder: PathBuf,
+    media: Arc<Media>,
+    operations: Operations,
     runtime: Runtime,
     news: Receiver<EditProgress>,
 }
@@ -70,11 +141,16 @@ impl Scratch {
         let _ = std::fs::create_dir_all(folder.join("files"));
         let worker = env!("CARGO_BIN_EXE_goodfiles-worker").into();
         let media = Media::with_worker_and_data(worker, folder.join("data"));
+        let media = Arc::new(media);
+        let operations = Operations::default();
         let (send, news) = channel();
         let window = Arc::new(Window(Mutex::new(send)));
+        let modules = Builder::new().module(Shared(media.clone()));
         Self {
             folder,
-            runtime: Builder::new().module(media).build(window),
+            media,
+            runtime: modules.module(operations.clone()).build(window),
+            operations,
             news,
         }
     }
@@ -449,12 +525,295 @@ fn the_number_of_a_task_arrives_before_its_progress() {
     }
 }
 
+/// What `media.preview` says about a picture.
+struct Seen {
+    version: String,
+    url: String,
+    size: (u32, u32),
+    edited: Option<EditedImage>,
+    replaceable: bool,
+}
+
+impl Seen {
+    fn edit(&self) -> Option<&ImageEdit> {
+        self.edited.as_ref()?.edit.as_ref()
+    }
+}
+
+impl Scratch {
+    fn preview(&self, path: &Path) -> Result<Seen, ErrorInfo> {
+        let params = PreviewParams {
+            item: item(path),
+            request: number(),
+        };
+        let shown = self.runtime.context().call::<GetPreview>(params)?;
+        let Preview::Image {
+            url,
+            width,
+            height,
+            edited,
+            replaceable,
+            ..
+        } = shown.preview
+        else {
+            return Err(ErrorCode::Unsupported.into());
+        };
+        Ok(Seen {
+            version: shown.version,
+            url,
+            size: (width, height),
+            edited,
+            replaceable,
+        })
+    }
+
+    /// Saves an edit of what the user has seen. Returns why that has failed.
+    fn save(&self, path: &Path, seen: &Seen, edit: &ImageEdit) -> Result<EditTask, ErrorCode> {
+        let params = ApplyImageEdit {
+            items: vec![EditItem {
+                item: item(path),
+                version: Some(seen.version.clone()),
+            }],
+            change: EditChange::Replace { edit: edit.clone() },
+            mode: SaveMode::Replace,
+        };
+        let context = self.runtime.context().for_window(WINDOW);
+        self.ended(context.call::<ApplyEdit>(params))
+    }
+
+    fn restore(&self, path: &Path, as_copy: bool) -> Result<EditTask, ErrorCode> {
+        let params = RestoreOriginals {
+            items: vec![item(path)],
+            as_copy,
+        };
+        let context = self.runtime.context().for_window(WINDOW);
+        self.ended(context.call::<RestoreOriginal>(params))
+    }
+
+    fn undo(&self, task: EditTask) -> Result<EditTask, ErrorCode> {
+        let context = self.runtime.context().for_window(WINDOW);
+        self.ended(context.call::<UndoEdit>(task))
+    }
+
+    /// Waits for a task with one file.
+    fn ended(&self, task: Result<EditTask, ErrorInfo>) -> Result<EditTask, ErrorCode> {
+        let task = task.map_err(|error| error.code)?;
+        if self.failed(task) == 0 {
+            return Ok(task);
+        }
+        let results = self.results(task).map_err(|error| error.code)?;
+        let first = results.items.into_iter().next().and_then(|one| one.error);
+        Err(first.map_or(ErrorCode::Internal, |error| error.code))
+    }
+
+    /// Tells what `ops` has done as this kind of operation.
+    fn removed(&self, path: &Path, kind: OperationKind) {
+        let kinds = self.operations.0.lock().map_or(0, |mut kinds| {
+            kinds.push(kind);
+            kinds.len()
+        });
+        self.runtime.context().emit(ItemsChanged {
+            task: TaskId(kinds as u32),
+            started_ms: 0,
+            destination: None,
+            created: vec![],
+            moved: vec![],
+            restored: vec![],
+            removed: vec![path_text(path)],
+        });
+    }
+
+    fn originals(&self) -> u64 {
+        self.media.originals().map_or(u64::MAX, |usage| usage.count)
+    }
+}
+
+fn turned(quarter_turns: u8) -> ImageEdit {
+    ImageEdit {
+        quarter_turns,
+        ..ImageEdit::default()
+    }
+}
+
+#[test]
+fn a_picture_is_previewed_edited_saved_undone_and_restored() {
+    let scratch = Scratch::new("whole-way");
+    let photo = sample("photo.jpg").unwrap();
+    let path = scratch.write("a.jpg", &photo).unwrap();
+    let read = || std::fs::read(&path).unwrap();
+    let plain = ImageEdit::default();
+
+    let first = scratch.preview(&path).unwrap();
+    assert_eq!(first.size, (400, 600));
+    assert!(first.edited.is_none() && first.replaceable);
+    assert_eq!(scratch.load(&first.url).body, photo);
+    let unchanged = scratch.load(&address(&first.url, 1000, &plain));
+    let shown = scratch.load(&address(&first.url, 1000, &turned(1)));
+    let (width, height, _) = bitmap(&shown);
+    assert_eq!((width, height.abs()), (600, 400));
+    let counted = scratch.histogram(&path, Some(gray())).unwrap();
+    assert_eq!(counted.red, counted.blue);
+    let context = scratch.runtime.context().for_window(WINDOW);
+    let frame = context.call::<GetEditFrame>(EditFrameParams {
+        width: 400,
+        height: 600,
+        edit: turned(1),
+    });
+    let frame = frame.unwrap();
+    assert_eq!((frame.width, frame.height), (600, 400));
+
+    let saved = scratch.save(&path, &first, &turned(1)).unwrap();
+    let once = read();
+    // What was seen before no longer counts, neither to be shown nor to be saved.
+    let gone = scratch.load(&address(&first.url, 1000, &turned(1)));
+    assert_eq!(gone.status, 404);
+    let late = scratch.save(&path, &first, &gray());
+    assert_eq!(late.err(), Some(ErrorCode::Changed));
+    assert_eq!(read(), once);
+
+    // The next edit continues from the original with what was done to it.
+    let second = scratch.preview(&path).unwrap();
+    assert_ne!(second.version, first.version);
+    assert_eq!(second.size, (600, 400));
+    assert_eq!(second.edit(), Some(&turned(1)));
+    let original = second.edited.as_ref().unwrap();
+    assert_eq!((original.width, original.height), (400, 600));
+    assert_eq!(scratch.load(&second.url).body, once);
+    let begun = scratch.load(&address(&second.url, 1000, &plain));
+    assert_eq!(begun.body, unchanged.body);
+    let again = scratch.load(&address(&second.url, 1000, &turned(1)));
+    assert_eq!(again.body, shown.body);
+    let saved_again = scratch.save(&path, &second, &gray()).unwrap();
+    let third = scratch.preview(&path).unwrap();
+    assert_eq!((third.size, third.edit()), ((400, 600), Some(&gray())));
+
+    // Undoing one after the other.
+    scratch.undo(saved_again).unwrap();
+    assert_eq!(read(), once);
+    let undone = scratch.preview(&path).unwrap();
+    assert_eq!(undone.edit(), Some(&turned(1)));
+    let undone = scratch.undo(saved).unwrap();
+    assert_eq!(read(), photo);
+    assert!(scratch.preview(&path).unwrap().edited.is_none());
+    scratch.undo(undone).unwrap();
+    assert_eq!(read(), once);
+
+    // Restoring, which can be undone as well.
+    let restored = scratch.restore(&path, false).unwrap();
+    assert_eq!(read(), photo);
+    assert!(scratch.preview(&path).unwrap().edited.is_none());
+    scratch.undo(restored).unwrap();
+    assert_eq!(read(), once);
+    let copied = scratch.restore(&path, true).unwrap();
+    let copy = scratch.results(copied).unwrap().items.remove(0).paths;
+    assert_eq!(copy, [path_text(path.with_file_name("a (2).jpg"))]);
+    assert_eq!(std::fs::read(&copy[0]).unwrap(), photo);
+    assert_eq!(read(), once);
+
+    // Another program changes it: only a copy of the original can be had.
+    std::fs::write(&path, sample("turned.jpg").unwrap()).unwrap();
+    let changed = scratch.preview(&path).unwrap();
+    assert!(changed.edited.is_some() && changed.edit().is_none());
+    let restored = scratch.restore(&path, false);
+    assert_eq!(restored.err(), Some(ErrorCode::Changed));
+}
+
+#[test]
+fn clearing_the_originals_ends_the_edits_that_began_from_them() {
+    let scratch = Scratch::new("cleared");
+    let photo = sample("photo.jpg").unwrap();
+    let (path, other) = ("a.jpg", "b.jpg");
+    let path = scratch.write(path, &photo).unwrap();
+    let other = scratch.write(other, &photo).unwrap();
+    let seen = scratch.preview(&path).unwrap();
+    let saved = scratch.save(&path, &seen, &turned(1)).unwrap();
+    let once = std::fs::read(&path).unwrap();
+    // One is edited again when the originals are cleared, and one for the first time.
+    let begun = scratch.preview(&path).unwrap();
+    let first = scratch.preview(&other).unwrap();
+    let turned_twice = address(&begun.url, 1000, &turned(2));
+    assert_eq!(scratch.load(&turned_twice).status, 200);
+    let bytes = photo.len() as u64;
+    let usage = scratch.media.originals().unwrap();
+    assert_eq!((usage.count, usage.bytes), (1, bytes));
+    assert_eq!(scratch.media.clear_originals().unwrap(), usage);
+    assert_eq!(scratch.originals(), 0);
+
+    // The same edit must not be made of the picture that has it already.
+    assert_eq!(scratch.load(&turned_twice).status, 404);
+    let late = scratch.save(&path, &begun, &turned(2));
+    assert_eq!(late.err(), Some(ErrorCode::Changed));
+    assert_eq!(scratch.undo(saved).err(), Some(ErrorCode::NotFound));
+    assert_eq!(std::fs::read(&path).unwrap(), once);
+    // The picture itself is still shown.
+    assert_eq!(scratch.load(&begun.url).body, once);
+
+    let again = scratch.preview(&path).unwrap();
+    assert!(again.edited.is_none());
+    assert_ne!((&again.version, &again.url), (&begun.version, &begun.url));
+    let plain = scratch.load(&address(&again.url, 1000, &ImageEdit::default()));
+    assert_eq!(bitmap(&plain).0, 600);
+    assert_eq!(scratch.load(&turned_twice).status, 404);
+    scratch.save(&path, &again, &turned(1)).unwrap();
+    scratch.restore(&path, false).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), once);
+    // An edit that did not begin from an original goes on.
+    scratch.save(&other, &first, &gray()).unwrap();
+}
+
+#[test]
+fn an_original_goes_with_a_picture_that_is_deleted_for_good() {
+    let scratch = Scratch::new("purged");
+    let photo = sample("photo.jpg").unwrap();
+    for (name, kind, left) in [
+        ("recycled.jpg", OperationKind::Recycle, 1),
+        ("deleted.jpg", OperationKind::DeletePermanently, 1),
+    ] {
+        // Another original for each.
+        let contents = [&photo[..], name.as_bytes()].concat();
+        let path = scratch.write(name, &contents).unwrap();
+        let seen = scratch.preview(&path).unwrap();
+        scratch.save(&path, &seen, &gray()).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let before = scratch.originals();
+        scratch.removed(&path, kind);
+        // It happens on a thread of its own.
+        let end = Instant::now() + Duration::from_secs(10);
+        while scratch.originals() == before && before > left && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(scratch.originals(), left, "{name}");
+    }
+}
+
+#[test]
+fn a_file_of_photoshop_is_edited_as_a_copy() {
+    let scratch = Scratch::new("layers");
+    let contents = sample("layers.psd").unwrap();
+    let path = scratch.write("a.psd", &contents).unwrap();
+    let seen = scratch.preview(&path).unwrap();
+    assert!(!seen.replaceable);
+    let shown = scratch.load(&address(&seen.url, 1000, &turned(1)));
+    let (width, height, _) = bitmap(&shown);
+    let size = (height.unsigned_abs(), width.unsigned_abs());
+    assert_eq!(size, seen.size);
+    let refused = scratch.save(&path, &seen, &turned(1));
+    assert_eq!(refused.err(), Some(ErrorCode::Unsupported));
+    assert_eq!(std::fs::read(&path).unwrap(), contents);
+    let change = EditChange::Replace { edit: turned(1) };
+    let task = scratch.apply(&[&path], change, SaveMode::Copy { format: None });
+    let task = scratch.ended(task).unwrap();
+    let copy = scratch.results(task).unwrap().items.remove(0).paths;
+    assert_eq!(copy, [path_text(path.with_extension("jpg"))]);
+    let (width, height) = scratch.preview(Path::new(&copy[0])).unwrap().size;
+    assert_eq!((height, width), seen.size);
+}
+
 /// Contents that hold up the separate process or end it, which only its stand-in knows.
 #[cfg(not(windows))]
 mod trouble {
     use super::*;
     use gf_contracts::media::{CancelEdit, CancelPreview, PreviewRequest};
-    use std::time::Instant;
 
     fn with_end(end: &str) -> Vec<u8> {
         [&sample("photo.jpg").unwrap_or_default()[..], end.as_bytes()].concat()

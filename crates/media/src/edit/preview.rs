@@ -10,7 +10,7 @@ use gf_contracts::media::{EditSuggestion, Histogram, ImageEdit};
 use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::CancelToken;
 use gf_worker::{Answer, Call, FilePath, Profile, Workers};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, sync_channel};
@@ -29,6 +29,8 @@ const OVERVIEW: u32 = 1024;
 /// ones show several states beside each other, such as the presets.
 const SEVERAL: u32 = 512;
 const LOOK: Duration = Duration::from_millis(50);
+/// More pictures than are edited in all windows together.
+const REMEMBERED: usize = 1000;
 
 pub struct Viewer {
     originals: Arc<Originals>,
@@ -37,6 +39,8 @@ pub struct Viewer {
     turns: Arc<Turns>,
     latest: Mutex<HashMap<String, u64>>,
     next: AtomicU64,
+    /// Tokens of pictures whose edits begin from an original, the latest last.
+    begun: Mutex<VecDeque<(String, i64)>>,
 }
 
 /// A picture as an address asks for it.
@@ -85,6 +89,35 @@ impl Viewer {
             turns: Arc::new(Turns::new(1)),
             latest: Mutex::default(),
             next: AtomicU64::new(0),
+            begun: Mutex::default(),
+        }
+    }
+
+    /// See `Edits::begin_from`.
+    pub fn begin_from(&self, token: &str, original: Option<i64>) -> bool {
+        let mut begun = self.begun.lock().unwrap_or_else(|e| e.into_inner());
+        let known = begun.iter().position(|(known, _)| known == token);
+        let known = known.and_then(|at| begun.remove(at));
+        let before = known.as_ref().map(|(_, original)| *original);
+        if before.is_some() && before != original {
+            // The old address stays what it was.
+            begun.extend(known);
+            return false;
+        }
+        begun.extend(original.map(|original| (token.to_owned(), original)));
+        if begun.len() > REMEMBERED {
+            begun.pop_front();
+        }
+        true
+    }
+
+    /// Fails with `changed` when edits at this address began from another original.
+    fn check_start(&self, token: &str, original: Option<i64>) -> Result<(), ErrorInfo> {
+        let begun = self.begun.lock().unwrap_or_else(|e| e.into_inner());
+        let known = begun.iter().find(|(known, _)| known == token);
+        match known.is_none_or(|(_, known)| Some(*known) == original) {
+            true => Ok(()),
+            false => Err(ErrorCode::Changed.into()),
         }
     }
 
@@ -111,7 +144,9 @@ impl Viewer {
             }
         });
         let gone = || gone() || latest.as_ref().is_some_and(Latest::is_replaced);
-        let (file, size) = match self.original_of(asked.path, &CancelToken::new())? {
+        let original = self.original_of(asked.path, &CancelToken::new())?;
+        self.check_start(asked.token, original.as_ref().and_then(Kept::start))?;
+        let (file, size) = match original {
             Some(kept) => (kept.file, (kept.width, kept.height)),
             None => (asked.path.to_owned(), asked.size),
         };
