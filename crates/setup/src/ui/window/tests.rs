@@ -264,6 +264,7 @@ fn nothing_is_drawn_while_nothing_moves() {
         let state = window.state.borrow();
         assert!(!state.moves(window.now()));
         assert_eq!(state.moment(window.now(), None).entered, 1.0);
+        assert!(state.leaving(window.now()).is_none());
     });
 }
 
@@ -282,18 +283,26 @@ fn one_page_fades_into_the_next() {
     with(simulated("install"), "install", "en", |window| {
         let top = window.state.borrow().layout.folder.y;
         window.act(Action::Begin);
-        let page = |state: &State, now| {
+        // How visible the page before and the new one are.
+        let pages = |state: &State, now| {
             let before = state.leaving(now).map_or(0.0, |(_, moment)| moment.entered);
-            before + state.moment(now, None).entered
+            (before, state.moment(now, None).entered)
         };
-        // The page before is still there when the next one begins.
         let state = window.state.borrow();
-        assert!(page(&state, state.turned) >= 0.99);
-        assert!(state.moment(state.turned, None).entered < 0.01);
-        for time in 0..260 {
-            let now = state.turned + f64::from(time);
-            assert!(page(&state, now) > 0.6, "{time} ms: {}", page(&state, now));
+        assert_eq!(pages(&state, state.turned), (1.0, 0.0));
+        assert_eq!(pages(&state, state.turned + 260.0), (0.0, 1.0));
+        // Their titles are in the same place, where two at once cannot be read. Without any the
+        // window would flicker.
+        const STEPS: u32 = 10;
+        let mut empty = 0;
+        for step in 0..260 * STEPS {
+            let time = f64::from(step) / f64::from(STEPS);
+            let (before, after) = pages(&state, state.turned + time);
+            let both = before > 0.2 && after > 0.2;
+            assert!(!both, "{time} ms: {before} {after}");
+            empty += u32::from(before < 0.3 && after < 0.3);
         }
+        assert!(empty <= 35 * STEPS, "{} ms", empty / STEPS);
         drop(state);
         until(window, |screen| *screen == Screen::Done);
         finish_moving(window, |_, _| {});

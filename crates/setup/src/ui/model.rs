@@ -985,8 +985,15 @@ mod tests {
 
         let mut model = self::model(Task::Uninstall);
         model.begin();
+        model.report(Step::Remove, Some(0.0));
+        assert_eq!(model.view().folder.sheets, [1.0; 3]);
         model.report(Step::Remove, Some(0.5));
         assert_eq!(model.view().folder.sheets, [1.0, 1.0, 0.0]);
+        // The last one is gone before the page that says so comes.
+        model.report(Step::Remove, Some(0.9));
+        assert_eq!(model.view().folder.sheets, [0.0; 3]);
+        model.report(Step::Remove, Some(1.0));
+        assert_eq!(model.view().folder.sheets, [0.0; 3]);
         model.finish(Ok(()));
         assert_eq!(model.view().folder.sheets, [0.0; 3]);
     }
