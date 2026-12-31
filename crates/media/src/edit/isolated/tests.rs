@@ -85,6 +85,7 @@ fn contains(data: &[u8], part: &[u8]) -> bool {
 
 #[test]
 fn a_photo_is_saved_upright_with_what_the_camera_wrote() {
+    prepare();
     let photo = sample("photo.jpg");
     let looked = look(&photo, &|| {}).unwrap();
     assert_eq!((looked.width, looked.height), (400, 600));

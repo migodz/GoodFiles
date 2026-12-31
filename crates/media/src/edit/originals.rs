@@ -216,7 +216,8 @@ pub fn place_of(path: &Path) -> String {
         Some(rest) => format!(r"\\{rest}"),
         None => path.strip_prefix(r"\\?\").unwrap_or(&path).to_owned(),
     };
-    path.to_lowercase()
+    // What lies in a folder is found by the separator after its name.
+    path.replace('/', r"\").to_lowercase()
 }
 
 fn error_of(error: &rusqlite::Error) -> ErrorInfo {
@@ -291,12 +292,15 @@ impl Originals {
         }
         let create = || {
             std::fs::create_dir_all(self.undo_folder())?;
-            File::create(self.folder.join(SESSION))
+            // Windows may refuse to shorten a file that another run has locked.
+            let mut options = File::options();
+            options.write(true).create(true).truncate(false);
+            options.open(self.folder.join(SESSION))
         };
         let session = create().map_err(|error| failed(&error))?;
         // One that is just ending lets go of it in a moment.
         let mut free = session.try_lock().is_ok();
-        for _ in 0..10 {
+        for _ in 0..30 {
             if !free {
                 std::thread::sleep(Duration::from_millis(10));
                 free = session.try_lock().is_ok();
@@ -1078,6 +1082,24 @@ impl Drop for Spare {
     fn drop(&mut self) {
         if self.owned {
             let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn different_ways_to_write_a_path_lead_to_the_same_place() {
+        for (path, place) in [
+            (r"C:\Fotos\Ä.JPG", r"c:\fotos\ä.jpg"),
+            (r"C:\Fotos/Ä.JPG", r"c:\fotos\ä.jpg"),
+            (r"\\?\C:\Fotos\a.jpg", r"c:\fotos\a.jpg"),
+            (r"\\Server\Share\a.jpg", r"\\server\share\a.jpg"),
+            (r"\\?\UNC\Server\Share\a.jpg", r"\\server\share\a.jpg"),
+        ] {
+            assert_eq!(place_of(Path::new(path)), place, "{path}");
         }
     }
 }

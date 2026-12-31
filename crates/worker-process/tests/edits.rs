@@ -651,8 +651,9 @@ fn a_picture_is_previewed_edited_saved_undone_and_restored() {
     let shown = scratch.load(&address(&first.url, 1000, &turned(1)));
     let (width, height, _) = bitmap(&shown);
     assert_eq!((width, height.abs()), (600, 400));
-    let counted = scratch.histogram(&path, Some(gray())).unwrap();
-    assert_eq!(counted.red, counted.blue);
+    let counted = [None, Some(gray())].map(|edit| scratch.histogram(&path, edit).unwrap());
+    assert_ne!(counted[0].red, counted[1].red);
+    assert_eq!(counted[1].red, counted[1].blue);
     let context = scratch.runtime.context().for_window(WINDOW);
     let frame = context.call::<GetEditFrame>(EditFrameParams {
         width: 400,

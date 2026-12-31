@@ -937,6 +937,8 @@ mod on_windows {
         let hidden = Command::new("attrib").arg("+h").arg(&path).status();
         assert!(hidden.unwrap().success());
         let before = rights(&path);
+        let modified = || std::fs::metadata(&path).unwrap().modified().unwrap();
+        let first = modified();
         let check = |what: &str| {
             let metadata = std::fs::metadata(&path).unwrap();
             assert_eq!(metadata.created().unwrap(), created, "{what}");
@@ -949,6 +951,8 @@ mod on_windows {
         check("saved");
         scratch.undo(&saved).unwrap();
         check("undone");
+        // Although taking over the streams counts as a change.
+        assert_eq!(modified(), first);
         assert_eq!(std::fs::read(&path).unwrap(), photo("one"));
         // Neither the new file nor a copy is hidden when the old one was not.
         let plain = scratch.write("b.jpg", &photo("two"));

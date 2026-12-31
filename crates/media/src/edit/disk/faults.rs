@@ -40,6 +40,10 @@ thread_local! {
 pub fn reach(step: Step) -> io::Result<()> {
     // Another process that a test has started ends here, as if the power failed.
     if std::env::var("GF_TEST_STOP_AT").is_ok_and(|name| name == format!("{step:?}")) {
+        if cfg!(windows) {
+            // Without a report about the crash, which would take seconds and keep files open.
+            std::process::exit(3);
+        }
         std::process::abort();
     }
     let fault = PLAN.take();

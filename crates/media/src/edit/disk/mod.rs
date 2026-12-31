@@ -183,13 +183,15 @@ impl Target {
 
     /// Fails with `changed` unless the path still leads to the file as it was opened.
     pub fn check_unchanged(&self) -> Result<(), ErrorInfo> {
-        let own = self.file.metadata().map_err(|error| failed(&error))?;
-        let named = look(&self.path);
         let same = |metadata: &Metadata| Version::of(metadata) == self.version;
-        match named {
-            Ok((named, identity)) => {
-                let unchanged = same(&own) && same(&named) && identity == self.identity;
-                unchanged.then_some(()).ok_or(ErrorCode::Changed.into())
+        match look(&self.path) {
+            // First, because Windows may say nothing more about a file that was replaced.
+            Ok((named, identity)) if !same(&named) || identity != self.identity => {
+                Err(ErrorCode::Changed.into())
+            }
+            Ok(_) => {
+                let own = self.file.metadata().map_err(|error| failed(&error))?;
+                same(&own).then_some(()).ok_or(ErrorCode::Changed.into())
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => Err(ErrorCode::Changed.into()),
             Err(error) => Err(failed(&error)),
