@@ -4,7 +4,7 @@ use crate::colors;
 use gf_runtime::{Resource, data_folder, perf};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
@@ -122,6 +122,8 @@ pub struct ResourceQuestion {
 /// What a page tells its window.
 pub trait Listener: 'static {
     fn message(&self, json: String);
+    /// A page begins to load, the first one or the same one again.
+    fn loading(&self);
     /// The contents are in place; the scripts run next.
     fn loaded(&self);
     /// The interface cannot be shown.
@@ -165,7 +167,7 @@ impl WebView {
     pub fn load(
         &self,
         pages: &Rc<Pages>,
-        folder: Option<&Path>,
+        folder: Option<&str>,
         dark: bool,
         hosts: impl Iterator<Item = &'static str>,
         listener: impl Listener,
@@ -176,6 +178,7 @@ impl WebView {
         let mut token = 0;
 
         let allowed = pages.clone();
+        let begins = listener.clone();
         let navigation = NavigationStartingEventHandler::create(Box::new(move |_, event| {
             if let Some(event) = event {
                 let mut uri = PWSTR::null();
@@ -184,6 +187,8 @@ impl WebView {
                 if !allowed.allows(&take_pwstr(uri)) {
                     // SAFETY: as above.
                     unsafe { event.SetCancel(true) }?;
+                } else {
+                    begins.loading();
                 }
             }
             Ok(())
@@ -242,7 +247,7 @@ impl WebView {
         let mut address = pages.address();
         if let Some(folder) = folder {
             address.push_str("?page=folder&path=");
-            address.push_str(&percent_encoded(&folder.to_string_lossy()));
+            address.push_str(&percent_encoded(folder));
         }
         self.page_start_ms.set(perf::now_ms());
         // SAFETY: as above.

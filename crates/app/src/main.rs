@@ -9,6 +9,8 @@ mod environment;
 #[cfg(windows)]
 mod outbox;
 #[cfg(windows)]
+mod prefs;
+#[cfg(windows)]
 mod state;
 #[cfg(windows)]
 mod webview;

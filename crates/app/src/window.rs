@@ -3,13 +3,16 @@
 //! the outbox.
 
 mod lifetime;
+mod location;
 mod notice;
 mod opening;
 mod placement;
 
-pub use lifetime::open_another;
+pub use lifetime::{open_another, set_prefs};
+pub use opening::{answer_start, save_session};
 
 use crate::outbox::{Outbox, Outgoing, WM_OUTBOX};
+use crate::prefs::Prefs;
 use crate::state::{SavedWindow, Store};
 use crate::webview::{self, Environment, Listener, Pages, ResourceQuestion, WebView};
 use crate::{colors, environment};
@@ -105,6 +108,8 @@ pub struct Windows {
     pages: Rc<Pages>,
     store: Store,
     save_expected: Cell<bool>,
+    /// `None` until they were read.
+    prefs: Cell<Option<Prefs>>,
     /// Windows of the last run that are not open yet.
     rest: RefCell<Vec<SavedWindow>>,
     /// Counts how often a window was activated.
@@ -184,6 +189,7 @@ impl Windows {
             pages: Rc::new(pages),
             store,
             save_expected: Cell::new(false),
+            prefs: Cell::new(None),
             rest: RefCell::default(),
             clock: Cell::new(0),
             leaving: Cell::new(false),
@@ -270,7 +276,7 @@ impl Windows {
         let hosts = self.runtime.get().into_iter();
         view.load(
             &self.pages,
-            window.contents.folder.as_deref(),
+            window.contents.address().as_deref(),
             environment::prefers_dark(),
             hosts.flat_map(|runtime| runtime.resource_hosts()),
             Page(window.id),
@@ -470,9 +476,27 @@ impl Listener for Page {
             return;
         };
         let outbox = windows.outbox.clone();
+        let starts = opening::is_start(&json);
         runtime.receive(id, json, move |answer| {
             outbox.push(Outgoing::Message(Some(id), answer));
+            // What waits for the answer to `app.start` comes right after it.
+            if starts {
+                outbox.push(Outgoing::Do(Box::new(move || {
+                    if let Some(windows) = self::windows()
+                        && let Some(window) = windows.get(id)
+                    {
+                        windows.started(&window);
+                    }
+                })));
+            }
         });
+    }
+
+    fn loading(&self) {
+        // A page that loads again asks again what it starts with.
+        if let Some(window) = windows().and_then(|all| all.get(self.0)) {
+            window.contents.started.set(false);
+        }
     }
 
     fn loaded(&self) {
@@ -969,6 +993,10 @@ fn show_box(owner: Option<HWND>, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::args::Location;
+    use gf_contracts::app::{EnvironmentChanged, OpenRequested, WindowStart, WindowStateChanged};
+    use gf_runtime::{Builder, Module};
+    use serde_json::Value;
     use std::path::PathBuf;
     use std::time::Instant;
     use windows::Win32::Foundation::{E_FAIL, POINT};
@@ -984,6 +1012,7 @@ mod tests {
             .insert(window.id.0, window.clone());
         windows.last.set(window.id.0);
         windows.started.store(started, Ordering::Relaxed);
+        windows.prefs.set(Some(Prefs::default()));
         windows
     }
 
@@ -1015,7 +1044,7 @@ mod tests {
 
     #[test]
     fn a_window_that_should_appear_is_awaited_until_it_does_or_closes() {
-        let test = TestWindows::new("awaited");
+        let test = TestWindows::new("awaited", Prefs::default());
         let window = test.loading(Opening::default());
         assert!(window.wait.borrow().is_some());
         test.ready(&window);
@@ -1036,8 +1065,8 @@ mod tests {
 
     #[test]
     fn closing_the_notice_closes_only_the_window_that_is_late() {
-        let test = TestWindows::new("late");
-        let other = test.open();
+        let test = TestWindows::new("late", Prefs::default());
+        let other = test.open(None);
         let late = test.loading(Opening::default());
         let windows = &test.windows;
         let started = windows.started.clone();
@@ -1173,6 +1202,7 @@ mod tests {
             pages: Rc::new(Pages::Folder(Default::default())),
             store: Store::new(std::env::temp_dir().join(file), &Default::default()),
             save_expected: Cell::new(false),
+            prefs: Cell::new(None),
             rest: RefCell::default(),
             clock: Cell::new(0),
             leaving: Cell::new(false),
@@ -1193,10 +1223,39 @@ mod tests {
         window.handle.0 as NativeWindow
     }
 
+    pub(super) fn folder(path: &str) -> Location {
+        Location {
+            path: Some(path.into()),
+            select: Vec::new(),
+        }
+    }
+
+    /// Notes the events that windows get.
+    #[derive(Default, Clone)]
+    struct Heard(Arc<Mutex<Vec<String>>>);
+
+    impl Module for Heard {
+        fn name(&self) -> &'static str {
+            "heard"
+        }
+
+        fn register(self: Arc<Self>, builder: &mut Builder) {
+            let note = |heard: &Arc<Self>, text: String| heard.0.lock().unwrap().push(text);
+            let heard = self.clone();
+            builder.on::<OpenRequested>(move |_, open| {
+                note(&heard, format!("open {}", open.path));
+            });
+            let heard = self.clone();
+            builder.on::<WindowStateChanged>(move |_, _| note(&heard, "state".into()));
+            builder.on::<EnvironmentChanged>(move |_, _| note(&self, "environment".into()));
+        }
+    }
+
     /// The windows of this thread, whose pages never load, with a file of their own.
     pub(super) struct TestWindows {
         pub(super) windows: Rc<Windows>,
         pub(super) file: PathBuf,
+        heard: Heard,
     }
 
     impl Drop for TestWindows {
@@ -1207,17 +1266,29 @@ mod tests {
     }
 
     impl TestWindows {
-        pub(super) fn new(test: &str) -> Self {
+        /// The settings are already read.
+        pub(super) fn new(test: &str, prefs: Prefs) -> Self {
             let name = format!("goodfiles-{test}-{}.json", std::process::id());
             let windows = without_pages(&name);
+            windows.prefs.set(Some(prefs));
+            let heard = Heard::default();
+            let runtime = Builder::new().module(heard.clone());
+            windows.attach(Arc::new(runtime.build(windows.outbox.clone())));
             Self {
                 windows,
                 file: std::env::temp_dir().join(name),
+                heard,
             }
         }
 
-        pub(super) fn open(&self) -> Rc<Window> {
-            let window = self.loading(Opening::default());
+        pub(super) fn open(&self, session: Option<Value>) -> Rc<Window> {
+            let window = self.loading(Opening {
+                saved: SavedWindow {
+                    placement: None,
+                    session,
+                },
+                ..Opening::default()
+            });
             self.ready(&window);
             self.windows.used(&window);
             window
@@ -1232,6 +1303,24 @@ mod tests {
             act(native(window), WindowAction::Ready);
         }
 
+        /// The page asks for `app.start`; `started` has to follow.
+        pub(super) fn ask_start(&self, window: &Window) -> WindowStart {
+            let context = self.windows.runtime.get().unwrap().context();
+            let context = context.for_window(window.id);
+            let asking = std::thread::spawn(move || answer_start(&context));
+            self.settle_until(|| asking.is_finished());
+            asking.join().unwrap().unwrap()
+        }
+
+        /// Runs what waits for the window thread.
+        pub(super) fn settle(&self) {
+            let until = Instant::now() + Duration::from_millis(100);
+            while Instant::now() < until {
+                self.windows.deliver();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
         pub(super) fn settle_until(&self, done: impl Fn() -> bool) {
             let limit = Instant::now() + Duration::from_secs(10);
             while !done() {
@@ -1239,6 +1328,10 @@ mod tests {
                 self.windows.deliver();
                 std::thread::sleep(Duration::from_millis(1));
             }
+        }
+
+        pub(super) fn heard(&self) -> Vec<String> {
+            self.heard.0.lock().unwrap().clone()
         }
 
         pub(super) fn stored(&self) -> Vec<SavedWindow> {
